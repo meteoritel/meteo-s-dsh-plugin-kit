@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-This bundle adds native Bash backed by Microsoft Coreutils to DeepSeek Harness (DSH) on Windows while retaining official PowerShell capabilities. The standard/ptc/cordis presets expose both one-shot `bash` and `pwsh`; minimal exposes persistent Bash and PowerShell.
+This bundle adds native Bash backed by Microsoft Coreutils to DeepSeek Harness (DSH) on Windows while retaining official PowerShell capabilities. The standard/ptc/cordis presets expose both one-shot `bash` and `pwsh`; minimal exposes persistent Bash and PowerShell. The chat preset mounts no shell tool, so this bundle leaves it untouched.
 
 ## How it works
 
@@ -12,8 +12,25 @@ The bundle hooks into DSH's standard composition through a [cordis.patch.yml](co
 - It rewrites the shell rows of `standard`, `ptc`, `cordis`, and `minimal`: the first three expose both one-shot tools, while minimal exposes two persistent tools backed by distinct Bash and PowerShell PTY backend types.
 - It registers a `coreutils-bash` backend into the persistent terminal group (`optional-persistent-terminals`, from the official terminal bundle); when that bundle is not selected, the insert is skipped with a warning and everything else keeps working.
 - Only Bash child processes get the Coreutils and Bash directories prepended to `PATH`, plus `DSH_COREUTILS_BASH=1` and `DSH_COREUTILS_BIN`; native pwsh command resolution is left unchanged.
+- It inserts the `coreutils-tool-schema-guard` component in the root scope. The component listens to `tools/change` and normalizes `parameters` that fall outside DSH's supported JSON Schema subset for external tools such as MCP servers, so PTC SDK generation no longer degrades a whole tool's argument type to `unknown`.
 
 Existing Harness sandbox modes, approvals, timeout budgets, output limits, cancellation, and process cleanup remain active.
+
+## Tool schema normalization
+
+The bundle mounts `dsh-coreutils-bash/tool-schema-guard`. The component reads registered tool definitions through `ctx.tools.getAll()` and rechecks them after `tools/change`. It rewrites only `parameters` rejected by `assertSupportedJsonSchema`; schemas already inside the subset stay untouched.
+
+For an external JSON Schema, the normalizer:
+
+- resolves local `$ref`/`$defs`/`definitions` with cycle protection;
+- merges object `allOf` shapes and maps `anyOf`, type arrays, and OpenAPI `nullable` to `oneOf` unions;
+- maps tuple `items`/`prefixItems` to a union item type and adds an unconstrained property for every `required` name missing from `properties`;
+- preserves `type`, `properties`, `required`, `items`, `enum`, `const`, and the `description`/`title`/`default`/`examples` annotations;
+- drops constraints the subset cannot express, such as `$schema`, `minimum`/`maximum`, `exclusiveMinimum`, `minItems`/`maxItems`, `pattern`, `format`, `multipleOf`, and `uniqueItems`.
+
+Native and PTC roots read the same tool definitions, so both modes see the normalized schema; dropped constraints no longer appear in the model-visible schema. The component covers registrations visible through `ctx.tools.getAll()` in the root scope (which includes MCP tools); raw JSON Schema tools registered separately in a preset or Agent scope are outside its coverage.
+
+For MCP tools, `@deepseek-ai/dsh-mcp-client` already filters `outputSchema` through the same subset before the definition reaches any plugin; unsupported output schemas are discarded to `{}`, and the plugin layer cannot recover the original `outputSchema`. `structuredContent` therefore stays `JsonValue` in the PTC output type for those tools; restoring it requires DSH upstream to retain the original output schema.
 
 ## Prerequisites
 
@@ -63,7 +80,7 @@ Expect `DSH_COREUTILS_BASH=1`, an `ls` resolved inside the Coreutils directory, 
 
 ## Configuration
 
-The default resolver checks common Git for Windows, MSYS2, and Microsoft Coreutils locations (`C:\Program Files\Git`, `C:\msys64`, `C:\Program Files\coreutils`, `%LOCALAPPDATA%\Programs\coreutils`, scoop, and `PATH`). When an installation uses a nonstandard location, override the following fields on the plugin row:
+The default resolver checks common Git for Windows, MSYS2, and Microsoft Coreutils locations (`C:\Program Files\Git`, `C:\msys64`, `C:\Program Files\coreutils`, `%LOCALAPPDATA%\Programs\coreutils`, scoop, and `PATH`). A Git or MSYS2 install outside those locations needs no configuration: the resolver derives the install root from entries such as `…\Git\cmd`, `…\Git\bin`, and `…\usr\bin` on `PATH` and prefers the `bash.exe` found there. The `bash.exe` in the system directory (the WSL launcher) is never treated as a Bash interpreter. When the install location cannot be derived from `PATH`, override the following fields on the plugin row:
 
 ### Executor (`dsh-coreutils-bash/executor`)
 
@@ -101,6 +118,7 @@ Besides the same `bashPath` / `coreutilsPath` / `coreutilsBinPath` overrides:
 
 - `standard`, `ptc`, and `cordis` expose both one-shot `bash` and `pwsh`; each call starts a fresh process.
 - `minimal` exposes persistent `bash` and `pwsh`: cwd, variables, functions, and imported modules persist independently in each shell. They do not share process-local state.
+- `chat` mounts no shell tool, so this bundle leaves its upstream declaration unchanged.
 - The official persistent terminal bundle still supplies the default Windows PowerShell `shell` backend; this bundle only adds `coreutils-bash` beside it.
 
 ## Preserving PowerShell capabilities
@@ -144,14 +162,15 @@ Bash commands use Bash syntax and Git Bash/MSYS2 path conventions. Microsoft Cor
 
 ## Compatibility
 
-`package.json` allows the `@deepseek-ai/dsh-bash-local`, `@deepseek-ai/dsh-bash-sandbox`, `@deepseek-ai/dsh-pwsh-sandbox`, `@deepseek-ai/dsh-tool-pwsh`, `@deepseek-ai/dsh-tool-pwsh-persistent`, `@deepseek-ai/dsh-sandbox`, and `@deepseek-ai/dsh-terminal-bash` peers in the range `>=0.2.0-rc.1 <0.3.0-0` and declares the same DSH compatibility through `engines.dsh`. Upgrades outside that range are rejected by dependency validation; versions inside it still require the copied executor logic to remain compatible with the upstream API.
+`package.json` allows the `@deepseek-ai/dsh-bash-local`, `@deepseek-ai/dsh-bash-sandbox`, `@deepseek-ai/dsh-pwsh-sandbox`, `@deepseek-ai/dsh-tool-pwsh`, `@deepseek-ai/dsh-tool-pwsh-persistent`, `@deepseek-ai/dsh-sandbox`, `@deepseek-ai/dsh-terminal-bash`, and `@deepseek-ai/dsh-tools` peers in the range `>=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0` and declares the same DSH compatibility through `engines.dsh`. Upgrades outside that range are rejected by dependency validation; versions inside it still require the copied executor logic to remain compatible with the upstream API.
 
 
-The preset patches replace the built-in presets' shell configuration wholesale; when DSH's preset structure changes, [cordis.patch.yml](cordis.patch.yml) must be updated to match.
+The preset patches replace the built-in presets' shell configuration wholesale; when DSH's preset structure changes, [cordis.patch.yml](cordis.patch.yml) must be updated to match, and each override's `order` must track the shipped roster (standard 1, chat 2, ptc 3, minimal 4, cordis 5). `scripts/parse-patch.mjs` rejects references to packages DSH no longer ships, a `chat` override, and a misplaced `order`.
 
 ## Development
 
 - `scripts/parse-patch.mjs` — verifies the patch layer contains every required entry id.
+- `scripts/test-schema.mjs` — verifies external JSON Schema normalization and subset boundaries.
 - `scripts/test-resolve.mjs` — self-check for runtime resolution and a real bash run.
 - `scripts/probe.mjs` — bash + Coreutils probe under a controlled PATH.
 - `scripts/load-installed.mjs` — smoke-loads the executor module from an installed profile.

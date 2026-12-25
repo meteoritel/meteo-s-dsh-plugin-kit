@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-这个 Bundle 将 DeepSeek Harness（DSH）在 Windows 上的 Bash 工具切换为由 Microsoft Coreutils 支持的原生 Bash，同时保留官方 PowerShell 能力。标准/ptc/cordis 预设同时提供一次性 `bash` 与 `pwsh`；minimal 预设同时提供持久 Bash 与持久 PowerShell。
+这个 Bundle 将 DeepSeek Harness（DSH）在 Windows 上的 Bash 工具切换为由 Microsoft Coreutils 支持的原生 Bash，同时保留官方 PowerShell 能力。标准/ptc/cordis 预设同时提供一次性 `bash` 与 `pwsh`；minimal 预设同时提供持久 Bash 与持久 PowerShell。聊天预设不挂载任何 Shell 工具，本 Bundle 不改动它。
 
 ## 工作原理
 
@@ -12,8 +12,25 @@ Bundle 通过一份 [cordis.patch.yml](cordis.patch.yml) 补丁层接入 DSH 的
 - 重写 `standard`、`ptc`、`cordis`、`minimal` 四个内置预设的 Shell 行：前三者同时启用 `tool-bash` 与官方 `tool-pwsh`，minimal 同时启用持久 Bash 与官方 `tool-pwsh-persistent`；Bash 与 PowerShell 分别位于独立的 `shell`/`terminals` 隔离域。
 - 向持久终端组（`optional-persistent-terminals`，来自官方终端 Bundle）注册 `coreutils-bash` 后端；该 Bundle 未启用时此插入被跳过并给出警告，不影响其余功能。
 - 只有 Bash 子进程的 `PATH` 最前面会加上 Coreutils 命令目录和 bash 所在目录，并设置 `DSH_COREUTILS_BASH=1`、`DSH_COREUTILS_BIN`；原生 pwsh 的命令解析环境不受影响。
+- 在根作用域插入 `coreutils-tool-schema-guard` 组件，监听 `tools/change`，把 MCP 等外部工具中不在 DSH 受支持 JSON Schema 子集内的 `parameters` 归一化，避免 PTC 的 SDK 生成把整份参数类型退化为 `unknown`。
 
 Harness 现有的沙箱模式、审批流程、超时预算、输出限制、取消机制和进程清理均保持生效。
+
+## 工具 schema 归一化
+
+插件挂载 `dsh-coreutils-bash/tool-schema-guard`，通过 `ctx.tools.getAll()` 读取当前注册的工具定义，并在 `tools/change` 后检查新的定义。只有 `assertSupportedJsonSchema` 拒绝的 `parameters` 会被重写；合法的 schema 保持原样。
+
+归一化器对外部 JSON Schema 的处理：
+
+- 解析本地 `$ref`/`$defs`/`definitions`，带循环保护；
+- 合并 `allOf` 对象结构，把 `anyOf`、类型数组与 OpenAPI `nullable` 映射为 `oneOf` 联合类型；
+- 把数组元组 `items`/`prefixItems` 映射为联合元素类型，`required` 中缺失声明的属性会补成无约束属性；
+- 保留 `type`、`properties`、`required`、`items`、`enum`、`const`，以及 `description`/`title`/`default`/`examples` 注解；
+- 丢弃受支持子集无法表达的约束，例如 `$schema`、`minimum`/`maximum`、`exclusiveMinimum`、`minItems`/`maxItems`、`pattern`、`format`、`multipleOf`、`uniqueItems`。
+
+Native 与 PTC root 读取同一份工具定义，因此两种模式看到相同的归一化 schema；被丢弃的约束不再出现在模型可见 schema 中。组件只覆盖 `ctx.tools.getAll()` 能看到的根作用域注册（MCP 工具即在此列）；在 preset 或 Agent 作用域单独注册的原始 JSON Schema 工具不在覆盖范围内。
+
+MCP 工具的 `outputSchema` 在工具定义到达插件之前已由 `@deepseek-ai/dsh-mcp-client` 按同一子集过滤；超出子集的部分被丢弃为 `{}`，插件层无法恢复原始 `outputSchema`。因此这类工具的 PTC 输出类型中 `structuredContent` 仍为 `JsonValue`，恢复它需要 DSH 上游保留原始输出 schema。
 
 ## 前置要求
 
@@ -63,7 +80,7 @@ echo "$DSH_COREUTILS_BASH"; command -v ls; ls --version
 
 ## 配置
 
-默认解析器会检查常见的 Git for Windows、MSYS2 和 Microsoft Coreutils 安装位置（`C:\Program Files\Git`、`C:\msys64`、`C:\Program Files\coreutils`、`%LOCALAPPDATA%\Programs\coreutils`、scoop 及 `PATH`）。如果安装位置非标准，可以在插件行中覆盖以下字段：
+默认解析器会检查常见的 Git for Windows、MSYS2 和 Microsoft Coreutils 安装位置（`C:\Program Files\Git`、`C:\msys64`、`C:\Program Files\coreutils`、`%LOCALAPPDATA%\Programs\coreutils`、scoop 及 `PATH`）。Git 或 MSYS2 装在非标准位置时无需配置：解析器会从 `PATH` 中的 `…\Git\cmd`、`…\Git\bin`、`…\usr\bin` 等条目反推安装根目录并优先使用其中的 `bash.exe`。系统目录下的 `bash.exe`（WSL 启动器）不会被当作 Bash 解释器使用。如果安装位置无法从 `PATH` 推导，可以在插件行中覆盖以下字段：
 
 ### 执行器（`dsh-coreutils-bash/executor`）
 
@@ -101,6 +118,7 @@ echo "$DSH_COREUTILS_BASH"; command -v ls; ls --version
 
 - `standard`、`ptc` 和 `cordis` 同时提供一次性 `bash` 与 `pwsh`，每次调用都是新进程。
 - `minimal` 同时提供持久 `bash` 与 `pwsh`：Bash 的 `cd`、`export`、函数和 PowerShell 的变量、函数、已导入模块各自保留；两者不共享当前目录或进程内状态。
+- `chat` 不挂载任何 Shell 工具，本 Bundle 保持其上游声明不变。
 - 官方持久终端 Bundle 仍保留 Windows 默认的 PowerShell `shell` 后端，本包只额外注册 `coreutils-bash`，没有替换它。
 
 ## 保留 PowerShell 能力
@@ -144,13 +162,14 @@ Bash 命令使用 Bash 语法以及 Git Bash/MSYS2 的路径约定。Microsoft C
 
 ## 兼容性
 
-`package.json` 将 `@deepseek-ai/dsh-bash-local`、`@deepseek-ai/dsh-bash-sandbox`、`@deepseek-ai/dsh-pwsh-sandbox`、`@deepseek-ai/dsh-tool-pwsh`、`@deepseek-ai/dsh-tool-pwsh-persistent`、`@deepseek-ai/dsh-sandbox`、`@deepseek-ai/dsh-terminal-bash` 七个 peer 限定在 `>=0.2.0-rc.1 <0.3.0-0`，并通过 `engines.dsh` 声明兼容范围。升级到范围外的 DSH 版本时，安装或启动会被 `incompatible-version` 拒绝；范围内仍需确认复制的执行逻辑与上游 API 兼容。
+`package.json` 将 `@deepseek-ai/dsh-bash-local`、`@deepseek-ai/dsh-bash-sandbox`、`@deepseek-ai/dsh-pwsh-sandbox`、`@deepseek-ai/dsh-tool-pwsh`、`@deepseek-ai/dsh-tool-pwsh-persistent`、`@deepseek-ai/dsh-sandbox`、`@deepseek-ai/dsh-terminal-bash`、`@deepseek-ai/dsh-tools` 八个 peer 限定在 `>=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`，并通过 `engines.dsh` 声明兼容范围。升级到范围外的 DSH 版本时，安装或启动会被 `incompatible-version` 拒绝；范围内仍需确认复制的执行逻辑与上游 API 兼容。
 
-预设补丁整行替换内置预设的 Shell 配置，DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)。
+预设补丁整行替换内置预设的 Shell 配置，DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)；补丁中的预设 `order` 必须与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5）。`scripts/parse-patch.mjs` 会拦截已从 DSH 移除的包引用、`chat` 覆盖以及错位的 `order`。
 
 ## 开发
 
 - `scripts/parse-patch.mjs` — 校验补丁层包含全部必需条目 id。
+- `scripts/test-schema.mjs` — 校验外部 JSON Schema 归一化规则与子集边界。
 - `scripts/test-resolve.mjs` — runtime 解析与真实 bash 执行的自检。
 - `scripts/probe.mjs` — 受控 PATH 环境下的 bash + Coreutils 探测。
 - `scripts/load-installed.mjs` — 从已安装 profile 加载执行器模块做冒烟检查。

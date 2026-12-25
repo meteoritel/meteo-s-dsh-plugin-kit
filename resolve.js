@@ -3,6 +3,8 @@ import { dirname, join, basename } from 'node:path'
 
 const REQUIRED_UTILITIES = ['ls.exe', 'cat.exe', 'grep.exe', 'find.exe']
 const DEFAULT_BASH_ARGS = ['--noprofile', '--norc', '-c']
+const BASH_NAMES = ['bash.exe', 'bash']
+const BASH_SUBDIRECTORIES = [['usr', 'bin'], ['bin']]
 
 function clean(value) {
   const unboxed = value !== null && typeof value === 'object' && typeof value.get === 'function' ? value.get() : value
@@ -53,23 +55,46 @@ function unique(values) {
   })
 }
 
-function executableCandidates(configured, env, names) {
-  const configuredPath = clean(configured)
+function pathDerivedBashRoots(env) {
+  return pathEntries(env).flatMap((entry) => {
+    const tail = basename(entry).toLowerCase()
+    if (tail !== 'bin' && tail !== 'cmd') return []
+    const parent = basename(dirname(entry)).toLowerCase()
+    return parent === 'usr' || parent === 'mingw64' ? [dirname(dirname(entry))] : [dirname(entry)]
+  })
+}
+
+function bashInstallRoots(env) {
   const programFiles = clean(env.ProgramFiles) || 'C:\\Program Files'
   const localAppData = clean(env.LOCALAPPDATA) || join(clean(env.USERPROFILE) || '', 'AppData', 'Local')
-  const pathCandidates = pathEntries(env).flatMap((entry) => names.map((name) => join(entry, name)))
+  return unique([
+    join(programFiles, 'Git'),
+    join(localAppData, 'Programs', 'Git'),
+    'C:\\msys64',
+    join(clean(env.USERPROFILE) || '', 'scoop', 'apps', 'git', 'current'),
+    ...pathDerivedBashRoots(env)
+  ])
+}
+
+// Git installed outside the standard locations only shows up on PATH, and PATH may
+// also carry the WSL launcher (%SystemRoot%\System32\bash.exe), which exists as a
+// file but prints a stub message instead of running a command. Prefer bash found
+// through a real Git/MSYS2 install root over whatever PATH resolves first.
+function bashCandidates(configured, env) {
+  const configuredPath = clean(configured)
   if (configuredPath) return [configuredPath]
   return unique([
-    ...names.flatMap((name) => [
-      join(programFiles, 'Git', 'usr', 'bin', name),
-      join(programFiles, 'Git', 'bin', name),
-      join(localAppData, 'Programs', 'Git', 'usr', 'bin', name),
-      join(localAppData, 'Programs', 'Git', 'bin', name),
-      join('C:\\msys64', 'usr', 'bin', name),
-      join(clean(env.USERPROFILE) || '', 'scoop', 'apps', 'git', 'current', 'usr', 'bin', name)
-    ]),
-    ...pathCandidates
+    ...bashInstallRoots(env).flatMap((root) => BASH_SUBDIRECTORIES.map((segments) => join(root, ...segments, 'bash.exe'))),
+    ...pathEntries(env).flatMap((entry) => BASH_NAMES.map((name) => join(entry, name)))
   ])
+}
+
+function isWslLauncher(value, env) {
+  const path = clean(value)
+  if (!path) return false
+  const systemDirectory = (clean(env.SystemRoot) || clean(env.windir) || 'C:\\Windows').toLowerCase().replace(/[\\/]+$/, '')
+  const directory = dirname(path).toLowerCase().replace(/[\\/]+$/, '')
+  return directory === systemDirectory || directory === join(systemDirectory, 'system32')
 }
 
 function configuredCoreutilsBinCandidates(value) {
@@ -118,13 +143,15 @@ function completeCoreutilsBin(path) {
   return REQUIRED_UTILITIES.every((utility) => existingFile(join(path, utility)))
 }
 
-function diagnostic({ bashCandidates, binCandidates, configuredBash, configuredCoreutils, invalidCoreutilsPath, language }) {
-  const bash = bashCandidates.length > 0 ? bashCandidates.join('\n  ') : '(none)'
+function diagnostic({ bashCandidatePaths, binCandidates, configuredBash, configuredBashIsWslLauncher, configuredCoreutils, invalidCoreutilsPath, language }) {
+  const bash = bashCandidatePaths.length > 0 ? bashCandidatePaths.join('\n  ') : '(none)'
   const bins = binCandidates.length > 0 ? binCandidates.join('\n  ') : '(none)'
   if (language === 'zh') {
     return [
       'Coreutils Bash 不可用。',
-      configuredBash ? `配置的 bashPath 不存在或不可执行：${configuredBash}` : `已检查的 bash.exe 位置：\n  ${bash}`,
+      configuredBashIsWslLauncher
+        ? `配置的 bashPath 是 Windows 的 WSL 启动器，无法执行 Bash 命令：${configuredBash}`
+        : configuredBash ? `配置的 bashPath 不存在或不可执行：${configuredBash}` : `已检查的 bash.exe 位置：\n  ${bash}`,
       invalidCoreutilsPath ? `配置的 coreutilsPath 不存在或不是文件：${invalidCoreutilsPath}` : configuredCoreutils ? `配置的 Coreutils 路径不完整：${configuredCoreutils}` : `已检查的 Coreutils 命令目录：\n  ${bins}`,
       '请安装 Git for Windows 或 MSYS2 提供 bash.exe，并通过 winget install Microsoft.Coreutils 安装 Microsoft Coreutils。',
       '可在插件配置中设置 bashPath、coreutilsPath 或 coreutilsBinPath。'
@@ -132,7 +159,9 @@ function diagnostic({ bashCandidates, binCandidates, configuredBash, configuredC
   }
   return [
     'Coreutils Bash is unavailable.',
-    configuredBash ? `Configured bashPath does not exist or is not executable: ${configuredBash}` : `Checked bash.exe locations:\n  ${bash}`,
+    configuredBashIsWslLauncher
+      ? `Configured bashPath is the Windows WSL launcher, which cannot run Bash commands: ${configuredBash}`
+      : configuredBash ? `Configured bashPath does not exist or is not executable: ${configuredBash}` : `Checked bash.exe locations:\n  ${bash}`,
     invalidCoreutilsPath ? `Configured coreutilsPath does not exist or is not a file: ${invalidCoreutilsPath}` : configuredCoreutils ? `Configured coreutils path is incomplete: ${configuredCoreutils}` : `Checked Coreutils command directories:\n  ${bins}`,
     'Install Git for Windows or MSYS2 for bash.exe, then install Microsoft Coreutils with: winget install Microsoft.Coreutils',
     'You can configure bashPath, coreutilsPath, or coreutilsBinPath in the plugin row.'
@@ -140,17 +169,19 @@ function diagnostic({ bashCandidates, binCandidates, configuredBash, configuredC
 }
 
 export function resolveCoreutilsRuntime(config = {}, env = process.env) {
-  const bashCandidates = executableCandidates(config.bashPath, env, ['bash.exe', 'bash'])
-  const bashPath = bashCandidates.find(existingFile)
+  const bashCandidatePaths = bashCandidates(config.bashPath, env)
+  const bashPath = bashCandidatePaths.find((candidate) => existingFile(candidate) && !isWslLauncher(candidate, env))
   const binCandidates = coreutilsBinCandidates(config, env)
   const coreutilsBinPath = binCandidates.find(completeCoreutilsBin)
+  const configuredBash = clean(config.bashPath)
   const configuredCoreutilsPath = clean(config.coreutilsPath)
   const invalidCoreutilsPath = configuredCoreutilsPath && !existingFile(configuredCoreutilsPath) && !existingDirectory(configuredCoreutilsPath) ? configuredCoreutilsPath : undefined
   if (!bashPath || !coreutilsBinPath || invalidCoreutilsPath) {
     throw new Error(diagnostic({
-      bashCandidates,
+      bashCandidatePaths,
       binCandidates,
-      configuredBash: clean(config.bashPath),
+      configuredBash,
+      configuredBashIsWslLauncher: isWslLauncher(configuredBash, env),
       configuredCoreutils: clean(config.coreutilsBinPath || config.coreutilsPath),
       invalidCoreutilsPath,
       language: /^(zh|zh[-_])/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '') ? 'zh' : 'en'
