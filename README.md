@@ -18,7 +18,7 @@ Harness 现有的沙箱模式、审批流程、超时预算、输出限制、取
 
 ## 工具 schema 归一化
 
-插件挂载 `dsh-coreutils-bash/tool-schema-guard`，通过 `ctx.tools.getAll()` 读取当前注册的工具定义，并在 `tools/change` 后检查新的定义。只有 `assertSupportedJsonSchema` 拒绝的 `parameters` 会被重写；合法的 schema 保持原样。
+插件挂载 `dsh-coreutils-bash/tool-schema-guard`，在根作用域通过 `ctx.tools.getAll()` 读取当前可见的工具定义，并在 `tools/change` 后重新检查。只有 `assertSupportedJsonSchema` 拒绝的 `parameters` 会被重写；合法的 schema 保持原样。读取列表或处理单项定义失败时记录警告并跳过，不向 `tools/change` 事件抛出异常。
 
 归一化器对外部 JSON Schema 的处理：
 
@@ -28,7 +28,7 @@ Harness 现有的沙箱模式、审批流程、超时预算、输出限制、取
 - 保留 `type`、`properties`、`required`、`items`、`enum`、`const`，以及 `description`/`title`/`default`/`examples` 注解；
 - 丢弃受支持子集无法表达的约束，例如 `$schema`、`minimum`/`maximum`、`exclusiveMinimum`、`minItems`/`maxItems`、`pattern`、`format`、`multipleOf`、`uniqueItems`。
 
-Native 与 PTC root 读取同一份工具定义，因此两种模式看到相同的归一化 schema；被丢弃的约束不再出现在模型可见 schema 中。组件只覆盖 `ctx.tools.getAll()` 能看到的根作用域注册（MCP 工具即在此列）；在 preset 或 Agent 作用域单独注册的原始 JSON Schema 工具不在覆盖范围内。
+组件处理根作用域无参 `ctx.tools.getAll()` 返回的定义及其 `origin` 链（MCP 等根作用域注册的工具由此覆盖）。按 DSH 根注册表契约，无参 `getAll()` 只返回当前未绑定作用域所选根注册表的条目，PTC 根注册表只返回程序入口 `run_code`；因此各 preset 或 Agent 根注册表内部绑定、但未出现在该视角中的工具定义不在覆盖范围内。被归一化丢弃的约束不再出现在已处理定义的模型可见 schema 中。
 
 MCP 工具的 `outputSchema` 在工具定义到达插件之前已由 `@deepseek-ai/dsh-mcp-client` 按同一子集过滤；超出子集的部分被丢弃为 `{}`，插件层无法恢复原始 `outputSchema`。因此这类工具的 PTC 输出类型中 `structuredContent` 仍为 `JsonValue`，恢复它需要 DSH 上游保留原始输出 schema。
 
@@ -162,13 +162,13 @@ Bash 命令使用 Bash 语法以及 Git Bash/MSYS2 的路径约定。Microsoft C
 
 ## 兼容性
 
-`package.json` 将 `@deepseek-ai/dsh-bash-local`、`@deepseek-ai/dsh-bash-sandbox`、`@deepseek-ai/dsh-pwsh-sandbox`、`@deepseek-ai/dsh-tool-pwsh`、`@deepseek-ai/dsh-tool-pwsh-persistent`、`@deepseek-ai/dsh-sandbox`、`@deepseek-ai/dsh-terminal-bash`、`@deepseek-ai/dsh-tools` 八个 peer 限定在 `>=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`，并通过 `engines.dsh` 声明兼容范围。升级到范围外的 DSH 版本时，安装或启动会被 `incompatible-version` 拒绝；范围内仍需确认复制的执行逻辑与上游 API 兼容。
+`package.json` 通过 `engines.dsh` 声明兼容 `^0.4.0-alpha.1`，并将 `@deepseek-ai/dsh-bash-local`、`@deepseek-ai/dsh-bash-sandbox`、`@deepseek-ai/dsh-pwsh-sandbox`、`@deepseek-ai/dsh-tool-pwsh`、`@deepseek-ai/dsh-tool-pwsh-persistent`、`@deepseek-ai/dsh-sandbox`、`@deepseek-ai/dsh-terminal-bash`、`@deepseek-ai/dsh-tools` 的 peer 范围设为 `^0.4.0-alpha.1`（`@deepseek-ai/cordis` 为 `~4.2.2-alpha.3`，`@deepseek-ai/schemastery` 为 `^3.20.2-alpha.3`）。范围外的 DSH 版本会在安装或启动时被 `incompatible-version` 拒绝。执行器除继承沙箱执行逻辑外，覆写了命令 argv 与运行环境注入，并将 `program.executable` 指向解析后的 Bash 可执行文件路径。
 
-预设补丁整行替换内置预设的 Shell 配置，DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)；补丁中的预设 `order` 必须与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5）。`scripts/parse-patch.mjs` 会拦截已从 DSH 移除的包引用、`chat` 覆盖以及错位的 `order`。
+预设补丁整行替换内置预设的 `config`，非 Shell 行与上游内置预设声明保持一致（保留 `progress-updates`、顶层 subagent 工具、`tool-skill` 配置和 `tool-plugin-market` 的上游开关策略），仅替换 Shell 相关行。补丁中的预设 `order` 与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5），且不覆盖 `chat`。DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)。`scripts/parse-patch.mjs` 会校验必需条目、Shell 隔离组、计划模式锚点与 `order`，并拦截已从 DSH 移除的包引用（包括 workflow 工具包与旧 PTC 选择器）、`workflowEngine`/`delegation` 残留、`progress-updates` 缺失以及 `chat` 覆盖。
 
 ## 开发
 
-- `scripts/parse-patch.mjs` — 校验补丁层包含全部必需条目 id。
+- `scripts/parse-patch.mjs` — 校验补丁结构、Shell 隔离与上游阵容约束，并拦截已移除包的引用。
 - `scripts/test-schema.mjs` — 校验外部 JSON Schema 归一化规则与子集边界。
 - `scripts/test-resolve.mjs` — runtime 解析与真实 bash 执行的自检。
 - `scripts/probe.mjs` — 受控 PATH 环境下的 bash + Coreutils 探测。

@@ -56,19 +56,19 @@
     "test:pwsh": "node scripts/test-pwsh.mjs"
   },
   "engines": {
-    "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
+    "dsh": "^0.4.0-alpha.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-bash-local": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-bash-sandbox": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-pwsh-sandbox": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-tool-pwsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-tool-pwsh-persistent": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-sandbox": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-terminal-bash": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/schemastery": "~3.19.0"
+    "@deepseek-ai/cordis": "~4.2.2-alpha.3",
+    "@deepseek-ai/dsh-bash-local": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-bash-sandbox": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-pwsh-sandbox": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-tool-pwsh": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-tool-pwsh-persistent": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-sandbox": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-terminal-bash": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-tools": "^0.4.0-alpha.1",
+    "@deepseek-ai/schemastery": "^3.20.2-alpha.3"
   },
   "dsh": {
     "bundle": {

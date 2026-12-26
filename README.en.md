@@ -18,7 +18,7 @@ Existing Harness sandbox modes, approvals, timeout budgets, output limits, cance
 
 ## Tool schema normalization
 
-The bundle mounts `dsh-coreutils-bash/tool-schema-guard`. The component reads registered tool definitions through `ctx.tools.getAll()` and rechecks them after `tools/change`. It rewrites only `parameters` rejected by `assertSupportedJsonSchema`; schemas already inside the subset stay untouched.
+The bundle mounts `dsh-coreutils-bash/tool-schema-guard`. In the root scope the component reads currently visible tool definitions through `ctx.tools.getAll()` and rechecks them after `tools/change`. It rewrites only `parameters` rejected by `assertSupportedJsonSchema`; schemas already inside the subset stay untouched. When listing definitions or normalizing one definition fails, it logs a warning and skips without throwing into the `tools/change` event.
 
 For an external JSON Schema, the normalizer:
 
@@ -28,7 +28,7 @@ For an external JSON Schema, the normalizer:
 - preserves `type`, `properties`, `required`, `items`, `enum`, `const`, and the `description`/`title`/`default`/`examples` annotations;
 - drops constraints the subset cannot express, such as `$schema`, `minimum`/`maximum`, `exclusiveMinimum`, `minItems`/`maxItems`, `pattern`, `format`, `multipleOf`, and `uniqueItems`.
 
-Native and PTC roots read the same tool definitions, so both modes see the normalized schema; dropped constraints no longer appear in the model-visible schema. The component covers registrations visible through `ctx.tools.getAll()` in the root scope (which includes MCP tools); raw JSON Schema tools registered separately in a preset or Agent scope are outside its coverage.
+The component processes definitions returned by parameterless `ctx.tools.getAll()` in the root scope along with their `origin` chains (which covers tools registered at the root scope, such as MCP tools). Under DSH's root registry contract, parameterless `getAll()` returns only the entries of the root selected by the unscoped context, and a PTC root returns only its `run_code` entry. Tool definitions bound inside preset- or Agent-specific roots that do not appear in that view are outside its coverage. Constraints dropped during normalization no longer appear in the processed definition's model-visible schema.
 
 For MCP tools, `@deepseek-ai/dsh-mcp-client` already filters `outputSchema` through the same subset before the definition reaches any plugin; unsupported output schemas are discarded to `{}`, and the plugin layer cannot recover the original `outputSchema`. `structuredContent` therefore stays `JsonValue` in the PTC output type for those tools; restoring it requires DSH upstream to retain the original output schema.
 
@@ -162,14 +162,16 @@ Bash commands use Bash syntax and Git Bash/MSYS2 path conventions. Microsoft Cor
 
 ## Compatibility
 
-`package.json` allows the `@deepseek-ai/dsh-bash-local`, `@deepseek-ai/dsh-bash-sandbox`, `@deepseek-ai/dsh-pwsh-sandbox`, `@deepseek-ai/dsh-tool-pwsh`, `@deepseek-ai/dsh-tool-pwsh-persistent`, `@deepseek-ai/dsh-sandbox`, `@deepseek-ai/dsh-terminal-bash`, and `@deepseek-ai/dsh-tools` peers in the range `>=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0` and declares the same DSH compatibility through `engines.dsh`. Upgrades outside that range are rejected by dependency validation; versions inside it still require the copied executor logic to remain compatible with the upstream API.
+`package.json` declares `engines.dsh: ^0.4.0-alpha.1` and sets the peer range of `@deepseek-ai/dsh-bash-local`, `@deepseek-ai/dsh-bash-sandbox`, `@deepseek-ai/dsh-pwsh-sandbox`, `@deepseek-ai/dsh-tool-pwsh`, `@deepseek-ai/dsh-tool-pwsh-persistent`, `@deepseek-ai/dsh-sandbox`, `@deepseek-ai/dsh-terminal-bash`, and `@deepseek-ai/dsh-tools` to `^0.4.0-alpha.1` (`@deepseek-ai/cordis` is `~4.2.2-alpha.3` and `@deepseek-ai/schemastery` is `^3.20.2-alpha.3`). DSH releases outside that range are rejected with `incompatible-version` on install or startup. The executor overrides command argv and runtime environment injection and points `program.executable` at the resolved Bash executable path.
+
+Preset overrides replace the preset `config` wholesale. Non-shell rows mirror the upstream built-in preset declarations (including `progress-updates`, top-level subagent tools, the `tool-skill` config, and upstream `tool-plugin-market` toggles); only shell rows are replaced. Preset `order` values track the shipped roster (standard 1, chat 2, ptc 3, minimal 4, cordis 5), and `chat` is left untouched. When DSH changes its preset structure, update [cordis.patch.yml](cordis.patch.yml) accordingly. `scripts/parse-patch.mjs` checks required entries, shell isolation groups, the plan-mode anchor, and roster `order`, and rejects references to packages DSH no longer ships (including workflow tool packages and the retired PTC selector), leftover `workflowEngine`/`delegation` declarations, a missing `progress-updates` row, and any `chat` override.
 
 
 The preset patches replace the built-in presets' shell configuration wholesale; when DSH's preset structure changes, [cordis.patch.yml](cordis.patch.yml) must be updated to match, and each override's `order` must track the shipped roster (standard 1, chat 2, ptc 3, minimal 4, cordis 5). `scripts/parse-patch.mjs` rejects references to packages DSH no longer ships, a `chat` override, and a misplaced `order`.
 
 ## Development
 
-- `scripts/parse-patch.mjs` — verifies the patch layer contains every required entry id.
+- `scripts/parse-patch.mjs` — verifies patch structure, shell isolation, and roster constraints, and rejects removed package references.
 - `scripts/test-schema.mjs` — verifies external JSON Schema normalization and subset boundaries.
 - `scripts/test-resolve.mjs` — self-check for runtime resolution and a real bash run.
 - `scripts/probe.mjs` — bash + Coreutils probe under a controlled PATH.

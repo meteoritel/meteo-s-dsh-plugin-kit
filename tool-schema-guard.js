@@ -32,15 +32,24 @@ function normalizeDefinition(definition) {
 }
 
 export function apply(ctx) {
+  const logger = ctx.logger('coreutils-tool-schema-guard')
   const sweep = () => {
     let definitions
     try {
       definitions = ctx.tools.getAll()
     } catch (error) {
-      if (error instanceof ToolRegistryUnavailableError) return
-      throw error
+      if (!(error instanceof ToolRegistryUnavailableError)) {
+        logger.warn('tool schema sweep skipped: %s', error instanceof Error ? error.message : String(error))
+      }
+      return
     }
-    for (const definition of definitions) normalizeDefinition(definition)
+    for (const definition of definitions) {
+      try {
+        normalizeDefinition(definition)
+      } catch (error) {
+        logger.warn('tool schema normalization skipped for %s: %s', definition.name, error instanceof Error ? error.message : String(error))
+      }
+    }
   }
   ctx.on('tools/change', sweep)
   sweep()

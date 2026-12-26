@@ -43,6 +43,10 @@ export class CoreutilsBashExecutor extends SandboxBashExecutor {
     return this.runtimeCache.value
   }
 
+  get program() {
+    return { dialect: 'bash', executable: this.runtime().bashPath }
+  }
+
   argv(spec) {
     const command = typeof spec === 'string' ? spec : spec.command
     return bashCommandArgv(this.runtime(), command)
