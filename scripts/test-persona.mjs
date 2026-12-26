@@ -126,7 +126,7 @@ test('command grammar accepts on/off/select and rejects malformed input', () => 
 test('projection folds settled successful commands and preset selection, and replays deterministically', () => {
   const header = { agentPreset: 'standard' }
   let state = initPersonaState(header)
-  assert.equal(state.enabled, false)
+  assert.equal(state.enabled, true)
   assert.equal(state.preset, 'standard')
   assert.equal(state.personaId, DEFAULT_PERSONA_ID)
 
@@ -379,6 +379,7 @@ function createFakePluginHost() {
 
 test('plugin apply wires commands, projection, agent lifecycle and cleanup', async (t) => {
   const dir = makeTempDir(t)
+  writePersona(dir, 'default.md', { id: 'default', name: 'Default', body: 'default body' })
   writePersona(dir, 'alpha.md', { id: 'alpha', name: 'Alpha', body: 'alpha body' })
   writePersona(dir, 'beta.md', { id: 'beta', name: 'Beta', body: 'beta body' })
 
@@ -392,7 +393,8 @@ test('plugin apply wires commands, projection, agent lifecycle and cleanup', asy
   assert.equal(host.commandDef.handler({ rawInput: 'on missing' }).kind, 'error')
   assert.equal(host.commandDef.handler({ rawInput: 'on alpha' }).kind, 'success')
   assert.equal(host.commandDef.handler({ rawInput: 'bad' }).kind, 'error')
-  assert.equal(host.activeDefs(existing).length, 0)
+  assert.equal(host.activeDefs(existing).length, 1)
+  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'default body')
 
   host.runCommand(existing, 'c1', 'on alpha')
   assert.equal(host.activeDefs(existing).length, 1)
@@ -417,9 +419,11 @@ test('plugin apply wires commands, projection, agent lifecycle and cleanup', asy
 
   const created = host.addAgent('s2', 'cordis')
   host.emit('agent/created', { agent: created })
-  assert.equal(host.activeDefs(created).length, 0, 'new agent starts disabled')
+  assert.equal(host.activeDefs(created).length, 1, 'new agent starts enabled with the default persona')
+  assert.equal(host.activeDefs(created)[0].text({ session: created.session }), 'default body')
   host.runCommand(created, 'c6', 'on alpha')
   assert.equal(host.activeDefs(created).length, 1)
+  assert.equal(host.activeDefs(created)[0].text({ session: created.session }), 'alpha body')
 
   host.emit('agent/disposed', { agent: created })
   assert.equal(host.activeDefs(created).length, 0)

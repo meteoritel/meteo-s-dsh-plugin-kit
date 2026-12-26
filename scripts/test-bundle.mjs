@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -53,6 +54,90 @@ test('client bundle uses the package id and persona projection contract', () => 
   assert.match(client, /ctx\.slots\.inject\('conversation\.input\.model\.pane'/)
   assert.ok(!client.includes('@deepseek-ai/dsh-client-ui-primitives'))
   assert.ok(!client.includes('tool-schema-guard'))
+})
+
+function loadClientRunCommand(execute) {
+  let definition
+  vm.runInNewContext(read('client.js'), {
+    window: {
+      __ModuleLoader__: {
+        load(value) {
+          definition = value
+        },
+      },
+    },
+  }, { filename: 'client.js' })
+  assert.equal(definition.id, 'dsh-coreutils-bash')
+
+  const plugin = definition.factory((id) => {
+    assert.equal(id, 'react')
+    return {}
+  })
+
+  let paneRegistration
+  plugin.apply({
+    effect(callback) {
+      callback()
+    },
+    locale: {
+      register() {
+        return () => {}
+      },
+    },
+    slots: {
+      inject(_name, callback) {
+        callback()
+      },
+      register(options) {
+        if (options.name === 'conversation.input.model.pane') paneRegistration = options
+        return () => {}
+      },
+    },
+    sessions: {
+      scope(sessionId) {
+        assert.equal(sessionId, 'session-test')
+        return { remote: { commands: { execute } } }
+      },
+    },
+  })
+
+  return paneRegistration.inject('session-test').runCommand
+}
+
+test('client accepts successful RemoteResult command executions without reporting failure', async () => {
+  const calls = []
+  const runCommand = loadClientRunCommand(async (...args) => {
+    calls.push(args)
+    return { ok: true, value: { commandId: 'cmd-1', result: { kind: 'success' } } }
+  })
+
+  await runCommand('/coreutils-persona on default')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][0], '/coreutils-persona on default')
+  assert.equal(calls[0][1].length, 0)
+  assert.equal(calls[0][2], undefined)
+})
+
+test('client surfaces command error text from RemoteResult values', async () => {
+  const runCommand = loadClientRunCommand(async () => ({
+    ok: true,
+    value: { commandId: 'cmd-2', result: { kind: 'error', text: 'Persona file not found: missing' } },
+  }))
+
+  await assert.rejects(runCommand('/coreutils-persona on missing'), /Persona file not found: missing/)
+})
+
+test('client rethrows RemoteResult failures instead of mistaking them for success', async () => {
+  const failure = Object.assign(new Error('Remote gateway unavailable'), { code: 'gateway/internal' })
+  const runCommand = loadClientRunCommand(async () => ({ ok: false, error: failure }))
+
+  await assert.rejects(runCommand('/coreutils-persona off'), (error) => error === failure)
+})
+
+test('client reports a generic failure when a command does not resolve', async () => {
+  const runCommand = loadClientRunCommand(async () => ({ ok: true, value: undefined }))
+
+  await assert.rejects(runCommand('/coreutils-persona unknown'), /Persona command failed/)
 })
 
 test('display metadata and icon are self-contained', () => {

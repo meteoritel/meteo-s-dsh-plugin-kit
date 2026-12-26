@@ -124,10 +124,11 @@ window.__ModuleLoader__.load({
       if (!agentCtx) {
         throw new Error('Session is not retained in the current window')
       }
-      const execution = await agentCtx.remote.commands.execute(line, [], signal)
+      const response = await agentCtx.remote.commands.execute(line, [], signal)
+      if (!response.ok) throw response.error
+      const execution = response.value
       if (!execution || !execution.result || execution.result.kind !== 'success') {
-        const reason = execution && execution.result && execution.result.text
-        throw new Error(reason || 'Persona command failed')
+        throw new Error(execution?.result?.text || 'Persona command failed')
       }
     }
 

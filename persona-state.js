@@ -6,7 +6,7 @@ export const COMMAND_NAME = 'coreutils-persona'
 export const PERSONA_SECTION_NAME = 'deployment:persona-prefix'
 export const SUPPORTED_PRESETS = Object.freeze(['standard', 'ptc', 'cordis'])
 export const DEFAULT_PERSONA_ID = 'default'
-export const STATE_VERSION = 2
+export const STATE_VERSION = 3
 
 export function parsePersonaCommandArgs(rawInput) {
   const trimmed = (rawInput || '').trim()
@@ -33,7 +33,7 @@ export function parsePersonaCommandArgs(rawInput) {
 export function initPersonaState(header) {
   return {
     preset: header && typeof header.agentPreset === 'string' ? header.agentPreset : null,
-    enabled: false,
+    enabled: true,
     personaId: DEFAULT_PERSONA_ID,
     pending: {},
   }

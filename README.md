@@ -39,7 +39,7 @@ MCP 工具的 `outputSchema` 在工具定义到达插件之前已由 `@deepseek-
 
 - 「插件」页的 Coreutils Bash 详情中，「包含的组件」列出 `coreutils-tool-schema-guard` 与 `coreutils-persona`。前者负责工具 schema 归一化，后者负责人格提示词替换；Bash 执行器仍由各预设的 `dsh-coreutils-bash/executor` 行提供。
 - 打开输入框的模型选择菜单，点击「人格提示词」进入二级面板。
-- 二级面板提供会话级开关与人格文件列表：开启后从下一次模型步骤的提示词组装边界起生效；关闭后恢复该预设原本的 `persona.prefix` 文案。
+- 二级面板提供会话级开关与人格文件列表：新会话默认开启并选择 `default` 人格文件（内置 `personas/default.md`）；开启后从下一次模型步骤的提示词组装边界起生效，关闭后恢复该预设原本的 `persona.prefix` 文案。会话中显式关闭后，该选择随会话事件保留。
 - 支持 `standard`、`ptc`、`cordis` 三个预设；`minimal`（`complete: true` 独占提示词）与 `chat` 不支持，面板会显示不支持提示并禁用开关。
 - 也可以直接用斜杠命令操作当前会话：`/coreutils-persona on [id]`、`/coreutils-persona off`、`/coreutils-persona select <id>`。
 
@@ -66,7 +66,7 @@ description: 开启开关时替换人格前缀的外部提示词占位文件
 - 根作用域组件行 `coreutils-persona`（`name: 'dsh-coreutils-bash'`，导出 `./persona.js`，同时作为 Client bundle 的包名锚点）只依赖 DSH 的 `sessionProjections`、`commands`、`systemPrompt` 与 `agents` 服务，不引用 `executor` 或 `tool-schema-guard`。
 - 补丁不覆写预设的 `persona` 行，也不向预设插入人格段子行。组件在 `agent.ctx`（Agent 作用域，优先级高于预设作用域）注册 `deployment:persona-prefix` 段，且只在开关开启、预设受支持且所选文件存在时注册；关闭、文件缺失或预设不受支持时释放该注册，让预设原本的 `persona.prefix` 自动生效，不使用硬编码回退文案，也不设置 `complete`。
 - 开关操作通过内置远程命令入口执行 `/coreutils-persona`，写入标准 `command/run` 与 `command/done` 会话事件（不新增自定义会话事件类型）。
-- 会话投影 `coreutilsPersona` 使用纯函数 reducer 维护 `{ preset, enabled, personaId, pending }`：只有配对命令以 `success` 结束才应用参数，并折叠 `agent-preset/selected` 跟踪当前预设。`stateVersion` 为 `2`，重启、resume 与 fork 可从会话日志确定性重建；投影的 Zod schema 校验状态与 wire 视图。
+- 会话投影 `coreutilsPersona` 使用纯函数 reducer 维护 `{ preset, enabled, personaId, pending }`：初始状态为开启并选择 `default`，只有配对命令以 `success` 结束才应用参数，并折叠 `agent-preset/selected` 跟踪当前预设。`stateVersion` 为 `3`，重启、resume 与 fork 可从会话日志确定性重建；投影的 Zod schema 校验状态与 wire 视图。
 - 投影通过 `wire.view` 将 `{ preset, supported, enabled, personaId, personas }` 推送给 Client 组件的 `useProjection('coreutilsPersona')`；Client 不维护本地乐观状态，失败通过菜单宿主 `reportFailure` 弹出提示。
 - Host 监听 `agent/created`、`agent/disposed`、`session/event` 与人格目录快照变化，同步每个存活 Agent 的覆盖注册；插件卸载或停用时释放全部覆盖并关闭目录监听。
 
