@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Coreutils Bash",
-    "description": "在 Windows 上使用由 Microsoft Coreutils 支持的原生 Bash，同时保留 Harness 原生 PowerShell 工具与沙箱。"
+    "description": "在 Windows 上使用由 Microsoft Coreutils 支持的原生 Bash 并保留原生 PowerShell；支持按会话开关从外部 Markdown 文件注入人格提示词。"
   }
 }

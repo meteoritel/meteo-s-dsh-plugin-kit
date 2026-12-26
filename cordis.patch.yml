@@ -8,6 +8,8 @@
 - insert:
     - id: coreutils-tool-schema-guard
       name: dsh-coreutils-bash/tool-schema-guard
+    - id: coreutils-persona
+      name: 'dsh-coreutils-bash'
 
 - id: optional-persistent-terminals
   insert:

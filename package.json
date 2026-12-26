@@ -23,15 +23,18 @@
     "pwsh"
   ],
   "type": "module",
-  "main": "./executor.js",
+  "main": "./persona.js",
   "icon": "./icon.svg",
   "exports": {
-    ".": "./executor.js",
+    ".": "./persona.js",
     "./executor": "./executor.js",
     "./terminal": "./terminal.js",
     "./resolve": "./resolve.js",
     "./schema": "./schema.js",
     "./tool-schema-guard": "./tool-schema-guard.js",
+    "./persona": "./persona.js",
+    "./client": "./client.js",
+    "./personas/*.md": "./personas/*.md",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
@@ -42,6 +45,13 @@
     "resolve.js",
     "schema.js",
     "tool-schema-guard.js",
+    "persona.js",
+    "persona-plugin.js",
+    "persona-runtime.js",
+    "persona-catalog.js",
+    "persona-state.js",
+    "client.js",
+    "personas/*.md",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -51,12 +61,15 @@
     "scripts/*.mjs"
   ],
   "scripts": {
-    "test": "node --test scripts/test-unit.mjs scripts/test-schema.mjs && node scripts/parse-patch.mjs",
+    "test": "node --test scripts/test-unit.mjs scripts/test-schema.mjs scripts/test-persona.mjs scripts/test-bundle.mjs && node scripts/parse-patch.mjs",
     "test:runtime": "node scripts/test-resolve.mjs",
     "test:pwsh": "node scripts/test-pwsh.mjs"
   },
   "engines": {
     "dsh": "^0.4.0-alpha.1"
+  },
+  "dependencies": {
+    "zod": "^4.6.6"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.2-alpha.3",
@@ -73,6 +86,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-model-selection"
+      ]
     }
   }
 }

@@ -9,6 +9,7 @@ const requiredIds = [
   'coreutils-bash-sandbox',
   'coreutils-terminal-global',
   'coreutils-tool-schema-guard',
+  'coreutils-persona',
   'preset-standard',
   'preset-ptc',
   'preset-minimal',
@@ -59,6 +60,9 @@ assert(count(/section: \*plan-mode-instructions/g) === 2, 'patch must reuse plan
 
 expectLeafCount('tool-plugin-manager', 3).forEach((block) => assert(block.includes('profileContext'), 'profile plugin-manager tools must be gated by profileContext'))
 expectLeafCount('coreutils-tool-schema-guard', 1).forEach((block) => assert(/name:\s*['"]?dsh-coreutils-bash\/tool-schema-guard['"]?/.test(block), 'tool schema guard must reference its exported module'))
+expectLeafCount('coreutils-persona', 1).forEach((block) => assert(/name:\s*['"]?dsh-coreutils-bash['"]?\s*$/.test(block), 'persona component must use the bare package name as the client bundle anchor'))
+expectLeafCount('coreutils-persona-section', 0)
+assert(!norm.includes('persona-section'), 'persona component must not add preset-local section overrides')
 expectLeafCount('coreutils-terminal-global', 1).forEach((block) => assert(/name:\s*['"]?dsh-coreutils-bash\/terminal['"]?/.test(block), 'global terminal row must reference the plugin terminal backend'))
 expectLeafCount('coreutils-terminal', 1).forEach((block) => assert(/name:\s*['"]?dsh-coreutils-bash\/terminal['"]?/.test(block), 'minimal must mount coreutils persistent terminal backend'))
 expectLeafCount('coreutils-bash-sandbox', 3)

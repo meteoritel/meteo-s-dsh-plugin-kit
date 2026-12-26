@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-这个 Bundle 将 DeepSeek Harness（DSH）在 Windows 上的 Bash 工具切换为由 Microsoft Coreutils 支持的原生 Bash，同时保留官方 PowerShell 能力。标准/ptc/cordis 预设同时提供一次性 `bash` 与 `pwsh`；minimal 预设同时提供持久 Bash 与持久 PowerShell。聊天预设不挂载任何 Shell 工具，本 Bundle 不改动它。
+这个 Bundle 将 DeepSeek Harness（DSH）在 Windows 上的 Bash 工具切换为由 Microsoft Coreutils 支持的原生 Bash，同时保留官方 PowerShell 能力。标准/ptc/cordis 预设同时提供一次性 `bash` 与 `pwsh`；minimal 预设同时提供持久 Bash 与持久 PowerShell。聊天预设不挂载任何 Shell 工具，本 Bundle 不改动它。此外，Bundle 在「包含的组件」中提供一个独立的 `coreutils-persona` 组件，并在输入框模型选择菜单中提供「人格提示词」开关，可从外部 Markdown 文件读取人格前缀并原样注入到当前会话的系统提示词中。
 
 ## 工作原理
 
@@ -13,6 +13,7 @@ Bundle 通过一份 [cordis.patch.yml](cordis.patch.yml) 补丁层接入 DSH 的
 - 向持久终端组（`optional-persistent-terminals`，来自官方终端 Bundle）注册 `coreutils-bash` 后端；该 Bundle 未启用时此插入被跳过并给出警告，不影响其余功能。
 - 只有 Bash 子进程的 `PATH` 最前面会加上 Coreutils 命令目录和 bash 所在目录，并设置 `DSH_COREUTILS_BASH=1`、`DSH_COREUTILS_BIN`；原生 pwsh 的命令解析环境不受影响。
 - 在根作用域插入 `coreutils-tool-schema-guard` 组件，监听 `tools/change`，把 MCP 等外部工具中不在 DSH 受支持 JSON Schema 子集内的 `parameters` 归一化，避免 PTC 的 SDK 生成把整份参数类型退化为 `unknown`。
+- 在根作用域插入 `coreutils-persona` 组件（`name: 'dsh-coreutils-bash'`，包根入口 `./persona.js`），提供会话级人格提示词替换、斜杠命令与 Client 面板。它不覆写预设声明，也不依赖 Bash 执行器或 `coreutils-tool-schema-guard`。
 
 Harness 现有的沙箱模式、审批流程、超时预算、输出限制、取消机制和进程清理均保持生效。
 
@@ -31,6 +32,43 @@ Harness 现有的沙箱模式、审批流程、超时预算、输出限制、取
 组件处理根作用域无参 `ctx.tools.getAll()` 返回的定义及其 `origin` 链（MCP 等根作用域注册的工具由此覆盖）。按 DSH 根注册表契约，无参 `getAll()` 只返回当前未绑定作用域所选根注册表的条目，PTC 根注册表只返回程序入口 `run_code`；因此各 preset 或 Agent 根注册表内部绑定、但未出现在该视角中的工具定义不在覆盖范围内。被归一化丢弃的约束不再出现在已处理定义的模型可见 schema 中。
 
 MCP 工具的 `outputSchema` 在工具定义到达插件之前已由 `@deepseek-ai/dsh-mcp-client` 按同一子集过滤；超出子集的部分被丢弃为 `{}`，插件层无法恢复原始 `outputSchema`。因此这类工具的 PTC 输出类型中 `structuredContent` 仍为 `JsonValue`，恢复它需要 DSH 上游保留原始输出 schema。
+
+## 人格提示词替换
+
+### 使用方式
+
+- 「插件」页的 Coreutils Bash 详情中，「包含的组件」列出 `coreutils-tool-schema-guard` 与 `coreutils-persona`。前者负责工具 schema 归一化，后者负责人格提示词替换；Bash 执行器仍由各预设的 `dsh-coreutils-bash/executor` 行提供。
+- 打开输入框的模型选择菜单，点击「人格提示词」进入二级面板。
+- 二级面板提供会话级开关与人格文件列表：开启后从下一次模型步骤的提示词组装边界起生效；关闭后恢复该预设原本的 `persona.prefix` 文案。
+- 支持 `standard`、`ptc`、`cordis` 三个预设；`minimal`（`complete: true` 独占提示词）与 `chat` 不支持，面板会显示不支持提示并禁用开关。
+- 也可以直接用斜杠命令操作当前会话：`/coreutils-persona on [id]`、`/coreutils-persona off`、`/coreutils-persona select <id>`。
+
+### 外部文件格式
+
+人格正文来自外部 `.md` 文件而非 JS 硬编码，包内自带占位示例 `personas/default.md`：
+
+```markdown
+---
+id: default
+name: 示例人格（占位）
+description: 开启开关时替换人格前缀的外部提示词占位文件
+---
+你是一个正在使用外部挂载人格提示词的助手。
+此 Markdown 正文会在会话人格开关开启时原样注入，不解析 {{...}} 模板变量。
+```
+
+- frontmatter 仅支持扁平 `key: value` 标量（`id` 须匹配 `[a-z0-9-]+`，`name` 必填非空；省略 `id` 时取文件名去扩展名），正文去除首尾空白后须非空。
+- 默认目录为包内 `personas/`；根插件行配置 `personaDir` 可追加外部目录（支持 `~/` 开头），后加载目录中相同 `id` 的文件覆盖包内文件。
+- 目录通过 `fs.watch` 监听并以防抖方式原子刷新内存快照；单个非法文件只记录警告并跳过，不影响其余文件。开启状态下所选文件被删除或变为空时，覆盖自动释放并回退到该预设原本的人格前缀；文件恢复后重新生效。
+
+### 组件隔离与数据流
+
+- 根作用域组件行 `coreutils-persona`（`name: 'dsh-coreutils-bash'`，导出 `./persona.js`，同时作为 Client bundle 的包名锚点）只依赖 DSH 的 `sessionProjections`、`commands`、`systemPrompt` 与 `agents` 服务，不引用 `executor` 或 `tool-schema-guard`。
+- 补丁不覆写预设的 `persona` 行，也不向预设插入人格段子行。组件在 `agent.ctx`（Agent 作用域，优先级高于预设作用域）注册 `deployment:persona-prefix` 段，且只在开关开启、预设受支持且所选文件存在时注册；关闭、文件缺失或预设不受支持时释放该注册，让预设原本的 `persona.prefix` 自动生效，不使用硬编码回退文案，也不设置 `complete`。
+- 开关操作通过内置远程命令入口执行 `/coreutils-persona`，写入标准 `command/run` 与 `command/done` 会话事件（不新增自定义会话事件类型）。
+- 会话投影 `coreutilsPersona` 使用纯函数 reducer 维护 `{ preset, enabled, personaId, pending }`：只有配对命令以 `success` 结束才应用参数，并折叠 `agent-preset/selected` 跟踪当前预设。`stateVersion` 为 `2`，重启、resume 与 fork 可从会话日志确定性重建；投影的 Zod schema 校验状态与 wire 视图。
+- 投影通过 `wire.view` 将 `{ preset, supported, enabled, personaId, personas }` 推送给 Client 组件的 `useProjection('coreutilsPersona')`；Client 不维护本地乐观状态，失败通过菜单宿主 `reportFailure` 弹出提示。
+- Host 监听 `agent/created`、`agent/disposed`、`session/event` 与人格目录快照变化，同步每个存活 Agent 的覆盖注册；插件卸载或停用时释放全部覆盖并关闭目录监听。
 
 ## 前置要求
 
@@ -81,6 +119,12 @@ echo "$DSH_COREUTILS_BASH"; command -v ls; ls --version
 ## 配置
 
 默认解析器会检查常见的 Git for Windows、MSYS2 和 Microsoft Coreutils 安装位置（`C:\Program Files\Git`、`C:\msys64`、`C:\Program Files\coreutils`、`%LOCALAPPDATA%\Programs\coreutils`、scoop 及 `PATH`）。Git 或 MSYS2 装在非标准位置时无需配置：解析器会从 `PATH` 中的 `…\Git\cmd`、`…\Git\bin`、`…\usr\bin` 等条目反推安装根目录并优先使用其中的 `bash.exe`。系统目录下的 `bash.exe`（WSL 启动器）不会被当作 Bash 解释器使用。如果安装位置无法从 `PATH` 推导，可以在插件行中覆盖以下字段：
+
+### 人格提示词组件（`coreutils-persona`）
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `personaDir` | 无 | 追加挂载外部人格 `.md` 文件的目录路径，支持 `~/` 开头；相同 `id` 覆盖包内文件 |
 
 ### 执行器（`dsh-coreutils-bash/executor`）
 
@@ -162,14 +206,16 @@ Bash 命令使用 Bash 语法以及 Git Bash/MSYS2 的路径约定。Microsoft C
 
 ## 兼容性
 
-`package.json` 通过 `engines.dsh` 声明兼容 `^0.4.0-alpha.1`，并将 `@deepseek-ai/dsh-bash-local`、`@deepseek-ai/dsh-bash-sandbox`、`@deepseek-ai/dsh-pwsh-sandbox`、`@deepseek-ai/dsh-tool-pwsh`、`@deepseek-ai/dsh-tool-pwsh-persistent`、`@deepseek-ai/dsh-sandbox`、`@deepseek-ai/dsh-terminal-bash`、`@deepseek-ai/dsh-tools` 的 peer 范围设为 `^0.4.0-alpha.1`（`@deepseek-ai/cordis` 为 `~4.2.2-alpha.3`，`@deepseek-ai/schemastery` 为 `^3.20.2-alpha.3`）。范围外的 DSH 版本会在安装或启动时被 `incompatible-version` 拒绝。执行器除继承沙箱执行逻辑外，覆写了命令 argv 与运行环境注入，并将 `program.executable` 指向解析后的 Bash 可执行文件路径。
+`package.json` 通过 `engines.dsh` 声明兼容 `^0.4.0-alpha.1`，并将 `@deepseek-ai/dsh-bash-local`、`@deepseek-ai/dsh-bash-sandbox`、`@deepseek-ai/dsh-pwsh-sandbox`、`@deepseek-ai/dsh-tool-pwsh`、`@deepseek-ai/dsh-tool-pwsh-persistent`、`@deepseek-ai/dsh-sandbox`、`@deepseek-ai/dsh-terminal-bash`、`@deepseek-ai/dsh-tools` 的 peer 范围设为 `^0.4.0-alpha.1`（`@deepseek-ai/cordis` 为 `~4.2.2-alpha.3`，`@deepseek-ai/schemastery` 为 `^3.20.2-alpha.3`）；`zod` 是人格组件的运行依赖。范围外的 DSH 版本会在安装或启动时被 `incompatible-version` 拒绝。执行器除继承沙箱执行逻辑外，覆写了命令 argv 与运行环境注入，并将 `program.executable` 指向解析后的 Bash 可执行文件路径。
 
-预设补丁整行替换内置预设的 `config`，非 Shell 行与上游内置预设声明保持一致（保留 `progress-updates`、顶层 subagent 工具、`tool-skill` 配置和 `tool-plugin-market` 的上游开关策略），仅替换 Shell 相关行。补丁中的预设 `order` 与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5），且不覆盖 `chat`。DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)。`scripts/parse-patch.mjs` 会校验必需条目、Shell 隔离组、计划模式锚点与 `order`，并拦截已从 DSH 移除的包引用（包括 workflow 工具包与旧 PTC 选择器）、`workflowEngine`/`delegation` 残留、`progress-updates` 缺失以及 `chat` 覆盖。
+预设补丁整行替换内置预设的 `config`，非 Shell 行与上游内置预设声明保持一致（保留 `progress-updates`、顶层 subagent 工具、`tool-skill` 配置和 `tool-plugin-market` 的上游开关策略），仅替换 Shell 相关行。补丁中的预设 `order` 与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5），且不覆盖 `chat`。DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)。`scripts/parse-patch.mjs` 会校验必需条目、Shell 隔离组、计划模式锚点与 `order`，确认 `coreutils-persona` 以包名锚点作为唯一根组件行且不存在预设级人格段覆盖，并拦截已从 DSH 移除的包引用（包括 workflow 工具包与旧 PTC 选择器）、`workflowEngine`/`delegation` 残留、`progress-updates` 缺失以及 `chat` 覆盖。
 
 ## 开发
 
-- `scripts/parse-patch.mjs` — 校验补丁结构、Shell 隔离与上游阵容约束，并拦截已移除包的引用。
+- `scripts/parse-patch.mjs` — 校验补丁结构、Shell 隔离、根组件（含 `coreutils-persona`）与上游阵容约束，并拦截已移除包的引用。
 - `scripts/test-schema.mjs` — 校验外部 JSON Schema 归一化规则与子集边界。
+- `scripts/test-persona.mjs` — 校验人格文件解析、目录覆盖与热刷新、命令与投影折叠、Agent 作用域覆盖生命周期、插件装配与文件监听清理。
+- `scripts/test-bundle.mjs` — 校验包入口、导出、Client 模块标识、locale 与图标契约。
 - `scripts/test-resolve.mjs` — runtime 解析与真实 bash 执行的自检。
 - `scripts/probe.mjs` — 受控 PATH 环境下的 bash + Coreutils 探测。
 - `scripts/load-installed.mjs` — 从已安装 profile 加载执行器模块做冒烟检查。
