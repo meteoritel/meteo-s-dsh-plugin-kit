@@ -1,6 +1,6 @@
 {
   "name": "dsh-meteo-plugin-kit",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": false,
   "description": "Adds a Coreutils Bash terminal, PTC tool-parameter fixes and session persona prompts to DeepSeek Harness.",
   "license": "MIT",
@@ -69,6 +69,7 @@
     "dsh": "^0.4.0-alpha.1"
   },
   "dependencies": {
+    "@deepseek-ai/dsh-home-paths": "^0.4.0-alpha.1",
     "zod": "^4.6.6"
   },
   "peerDependencies": {

@@ -2,14 +2,27 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
-import { PersonaCatalog, parsePersonaMarkdown } from '../../components/persona/catalog.js'
+import { PersonaCatalog } from '../../components/persona/catalog.js'
+import {
+  PERSONA_FORMAT_VERSION,
+  formatUserPersonaMarkdown,
+  normalizePersonaDraft,
+  parsePersonaMarkdown,
+  parseUserPersonaMarkdown,
+} from '../../components/persona/document.js'
+import {
+  PERSONA_API_BODY_LIMIT,
+  PERSONA_API_PATH,
+  createPersonaHttpHandler,
+} from '../../components/persona/http.js'
+import { PersonaOperations } from '../../components/persona/operations.js'
 import { apply } from '../../components/persona/plugin.js'
 import { createPersonaOverrideController } from '../../components/persona/runtime.js'
 import {
   COMMAND_NAME,
-  DEFAULT_PERSONA_ID,
   PERSONA_SECTION_NAME,
   PROJECTION_KEY,
   STATE_VERSION,
@@ -20,16 +33,26 @@ import {
   stateSchema,
   viewSchema,
 } from '../../components/persona/state.js'
+import { UserPersonaStore } from '../../components/persona/store.js'
 
-function makeTempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coreutils-persona-test-'))
+function makeTempDir(t, prefix = 'persona-test-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   return dir
 }
 
-function writePersona(dir, fileName, { id, name, body, extra = '' }) {
-  const content = `---\nid: ${id}\nname: ${name}\n${extra}---\n${body}\n`
-  fs.writeFileSync(path.join(dir, fileName), content, 'utf8')
+function authorMarkdown({ id, name, description = '', body }) {
+  return `---\n${id ? `id: ${id}\n` : ''}name: ${name}\n${description ? `description: ${description}\n` : ''}---\n${body}\n`
+}
+
+function writeAuthorPersona(dir, fileName, persona) {
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, fileName), authorMarkdown(persona), 'utf8')
+}
+
+function writeUserPersona(dir, { id, name, description = '', body }) {
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, `${id}.md`), formatUserPersonaMarkdown({ id, name, description, body }), 'utf8')
 }
 
 function runCommandEvent(state, commandId, args, kind = 'success') {
@@ -43,51 +66,78 @@ function runCommandEvent(state, commandId, args, kind = 'success') {
   })
 }
 
-test('parses flat frontmatter and keeps body verbatim without interpolation', () => {
-  const source = '---\r\n# comment\r\nid: "cat-persona"\r\nname: \'Cat\'\r\ndescription: Test doc\r\n---\r\n\r\n你是猫娘，保留 {{model}} 与 {{custom}} 原样。\r\n第二行。\r\n'
+test('document codec preserves raw bodies and validates the versioned user format', () => {
+  const source = '---\r\n# comment\r\nid: "cat-persona"\r\nname: \'Cat\'\r\ndescription: Test: doc\r\n---\r\n\r\n你是猫娘，保留 {{model}} 与 {{custom}} 原样。\r\n第二行。\r\n'
   const doc = parsePersonaMarkdown(source, 'cat.md')
   assert.equal(doc.id, 'cat-persona')
   assert.equal(doc.name, 'Cat')
-  assert.equal(doc.description, 'Test doc')
+  assert.equal(doc.description, 'Test: doc')
   assert.equal(doc.body, '你是猫娘，保留 {{model}} 与 {{custom}} 原样。\n第二行。')
   assert.equal(Object.isFrozen(doc), true)
-})
 
-test('derives id from filename when frontmatter omits id and rejects invalid boundaries', () => {
-  const doc = parsePersonaMarkdown('---\nname: File Fallback\n---\nBody text\n', 'my-role.md')
-  assert.equal(doc.id, 'my-role')
+  assert.equal(parsePersonaMarkdown('---\nname: File Fallback\n---\nBody text\n', 'my-role.md').id, 'my-role')
+
+  const formatted = formatUserPersonaMarkdown({
+    id: 'quoted-role',
+    name: 'Name: "quoted"',
+    description: 'A description with \\ and "quotes"',
+    body: 'Keep {{variables}} literal.\nSecond line.',
+  })
+  assert.match(formatted, new RegExp(`schema_version: ${PERSONA_FORMAT_VERSION}`))
+  const roundTrip = parseUserPersonaMarkdown(formatted, path.join('somewhere', 'quoted-role.md'))
+  assert.equal(roundTrip.name, 'Name: "quoted"')
+  assert.equal(roundTrip.description, 'A description with \\ and "quotes"')
+  assert.equal(roundTrip.body, 'Keep {{variables}} literal.\nSecond line.')
 
   const invalidCases = [
-    ['no frontmatter', 'plain body'],
-    ['unclosed frontmatter', '---\nid: ok\nname: Ok\n'],
-    ['bad id', '---\nid: Bad_ID!\nname: Ok\n---\nbody'],
-    ['missing name', '---\nid: ok\n---\nbody'],
-    ['empty body', '---\nid: ok\nname: Ok\n---\n   \n'],
-    ['nested value line', '---\nid: ok\nname: Ok\n  nested: x\n---\nbody'],
+    ['missing version', '---\nid: ok\nname: Ok\n---\nbody', 'ok.md'],
+    ['future version', '---\nschema_version: 2\nid: ok\nname: Ok\n---\nbody', 'ok.md'],
+    ['unknown field', '---\nschema_version: 1\nid: ok\nname: Ok\nstyle: extra\n---\nbody', 'ok.md'],
+    ['missing explicit id', '---\nschema_version: 1\nname: Ok\n---\nbody', 'ok.md'],
+    ['id and file differ', formatted, 'other.md'],
+    ['wrong extension', formatted, 'quoted-role.MD'],
+    ['bad id', '---\nschema_version: 1\nid: Bad_ID\nname: Ok\n---\nbody', 'bad.md'],
+    ['missing name', '---\nschema_version: 1\nid: ok\n---\nbody', 'ok.md'],
+    ['empty body', '---\nschema_version: 1\nid: ok\nname: Ok\n---\n   \n', 'ok.md'],
   ]
-  for (const [label, input] of invalidCases) {
-    assert.throws(() => parsePersonaMarkdown(input, 'bad.md'), /bad\.md/, label)
+  for (const [label, input, fileName] of invalidCases) {
+    assert.throws(() => parseUserPersonaMarkdown(input, fileName), /\.md/, label)
   }
+  assert.throws(() => normalizePersonaDraft({ id: 'ok', name: 'two\nlines', body: 'body' }), /single line/)
+  assert.throws(() => normalizePersonaDraft({ id: '../escape', name: 'Ok', body: 'body' }), /Persona id/)
 })
 
-test('merges directories with later-dir override, skips bad files, and notifies on watch changes', async (t) => {
-  const builtinDir = makeTempDir(t)
-  const realUserDir = makeTempDir(t)
+test('catalog merges bundled, imported, and user sources with user precedence and live refresh', async (t) => {
+  const bundledDir = makeTempDir(t)
+  const importedDir = makeTempDir(t)
+  const userDir = makeTempDir(t)
 
-  writePersona(builtinDir, 'default.md', { id: 'default', name: 'Builtin Default', body: 'builtin body' })
-  writePersona(builtinDir, 'shared.md', { id: 'shared', name: 'Builtin Shared', body: 'builtin shared body' })
-  writePersona(realUserDir, 'override.md', { id: 'shared', name: 'User Shared', body: 'user shared body' })
-  fs.writeFileSync(path.join(builtinDir, 'broken.md'), 'not markdown frontmatter', 'utf8')
+  writeAuthorPersona(bundledDir, 'default.md', { id: 'default', name: 'Builtin Default', body: 'builtin body' })
+  writeAuthorPersona(bundledDir, 'shared.md', { id: 'shared', name: 'Builtin Shared', body: 'builtin shared' })
+  writeAuthorPersona(importedDir, 'shared.md', { id: 'shared', name: 'Imported Shared', body: 'imported shared' })
+  writeAuthorPersona(importedDir, 'alpha.md', { id: 'alpha', name: 'Imported Alpha', body: 'imported alpha' })
+  writeUserPersona(userDir, { id: 'shared', name: 'User Shared', body: 'user shared' })
+  fs.writeFileSync(path.join(userDir, 'broken.md'), 'not a persona', 'utf8')
+  fs.writeFileSync(path.join(importedDir, 'broken.md'), 'not a persona', 'utf8')
 
   const warnings = []
   const logger = { warn: (...args) => warnings.push(args.join(' ')) }
-  const catalog = new PersonaCatalog({ dirs: [builtinDir, realUserDir, path.join(os.tmpdir(), 'nonexistent-persona-dir-xyz')], logger, debounceMs: 40 })
+  const catalog = new PersonaCatalog({
+    sources: [
+      { origin: 'user', dir: userDir, format: 'user' },
+      { origin: 'bundled', dir: bundledDir, format: 'author' },
+      { origin: 'imported', dir: importedDir, format: 'author' },
+    ],
+    logger,
+    debounceMs: 40,
+  })
   catalog.load()
 
-  assert.equal(catalog.get('shared').body, 'user shared body')
-  assert.equal(catalog.get('shared').name, 'User Shared')
-  assert.equal(catalog.get('default').body, 'builtin body')
-  assert.equal(catalog.getSnapshot().items.length, 2)
+  assert.equal(catalog.get('default').origin, 'bundled')
+  assert.equal(catalog.get('alpha').origin, 'imported')
+  assert.equal(catalog.get('shared').body, 'user shared')
+  assert.equal(catalog.get('shared').origin, 'user')
+  assert.equal(catalog.getSnapshot().items.length, 3)
   assert.ok(warnings.some((entry) => entry.includes('broken.md')))
 
   const firstSnapshot = catalog.getSnapshot()
@@ -95,94 +145,310 @@ test('merges directories with later-dir override, skips bad files, and notifies 
   const unsubscribe = catalog.subscribe(() => { notified++ })
   catalog.start()
 
-  writePersona(realUserDir, 'extra.md', { id: 'extra-role', name: 'Extra Role', body: 'extra body' })
+  writeUserPersona(userDir, { id: 'extra-role', name: 'Extra Role', body: 'extra body' })
   const deadline = Date.now() + 3000
   while (!catalog.get('extra-role') && Date.now() < deadline) {
     await delay(60)
   }
 
-  assert.ok(catalog.get('extra-role'), 'watch must reload added persona file')
+  assert.equal(catalog.get('extra-role').origin, 'user')
   assert.notEqual(catalog.getSnapshot(), firstSnapshot)
-  assert.equal(catalog.getSnapshot().items.length, 3)
+  assert.equal(catalog.getSnapshot().items.length, 4)
   assert.ok(notified >= 1)
 
   unsubscribe()
   catalog.close()
   const revisionAfterClose = catalog.getSnapshot().revision
-  writePersona(realUserDir, 'late.md', { id: 'late-role', name: 'Late', body: 'late body' })
+  writeUserPersona(userDir, { id: 'late-role', name: 'Late', body: 'late body' })
   await delay(150)
   assert.equal(catalog.getSnapshot().revision, revisionAfterClose, 'no reload after close')
 })
 
-test('command grammar accepts on/off/select and rejects malformed input', () => {
+test('resolution distinguishes automatic, explicit, and missing selections', (t) => {
+  const bundledDir = makeTempDir(t)
+  const userDir = makeTempDir(t)
+  writeAuthorPersona(bundledDir, 'default.md', { id: 'default', name: 'Default', body: 'default body' })
+  writeAuthorPersona(bundledDir, 'fallback.md', { id: 'fallback', name: 'Fallback', body: 'fallback body' })
+  writeUserPersona(userDir, { id: 'alpha', name: 'Alpha', body: 'alpha body' })
+
+  const catalog = new PersonaCatalog({
+    sources: [
+      { origin: 'bundled', dir: bundledDir, format: 'author' },
+      { origin: 'user', dir: userDir, format: 'user' },
+    ],
+  })
+  catalog.load()
+
+  assert.deepEqual(
+    { id: catalog.resolve(null).doc.id, missing: catalog.resolve(null).missingPersonaId },
+    { id: 'default', missing: null },
+  )
+  assert.deepEqual(
+    { id: catalog.resolve('alpha').doc.id, missing: catalog.resolve('alpha').missingPersonaId },
+    { id: 'alpha', missing: null },
+  )
+  const absent = catalog.resolve('vanished')
+  assert.equal(absent.doc.id, 'default')
+  assert.equal(absent.missingPersonaId, 'vanished')
+})
+
+test('document operations persist only to the user store and reject stale or unsafe writes', async (t) => {
+  const bundledDir = makeTempDir(t)
+  const userDir = makeTempDir(t, 'persona-user-')
+  writeAuthorPersona(bundledDir, 'default.md', { id: 'default', name: 'Default', body: 'bundled default' })
+
+  const store = new UserPersonaStore({ dir: userDir })
+  const catalog = new PersonaCatalog({
+    sources: [
+      { origin: 'bundled', dir: bundledDir, format: 'author' },
+      { origin: 'user', dir: userDir, format: 'user' },
+    ],
+    logger: { warn() {} },
+  })
+  catalog.load()
+  const operations = new PersonaOperations({ store, catalog })
+
+  const builtin = await operations.readDocument('default')
+  assert.equal(builtin.origin, 'bundled')
+  assert.equal(builtin.revision, null)
+  assert.equal(builtin.body, 'bundled default')
+
+  const created = await operations.saveDocument({ id: 'alpha', name: 'Alpha', body: 'alpha first' }, null)
+  assert.equal(created.origin, 'user')
+  assert.equal(typeof created.revision, 'string')
+  assert.equal(catalog.get('alpha').body, 'alpha first', 'save refreshes the catalog before resolving')
+
+  const firstRead = await operations.readDocument('alpha')
+  assert.equal(firstRead.revision, created.revision)
+  const second = await operations.saveDocument({ id: 'alpha', name: 'Alpha', body: 'alpha second' }, created.revision)
+  assert.notEqual(second.revision, created.revision)
+
+  await assert.rejects(
+    operations.saveDocument({ id: 'alpha', name: 'Alpha', body: 'alpha stale' }, created.revision),
+    (error) => error.code === 'conflict',
+  )
+  assert.equal((await operations.readDocument('alpha')).body, 'alpha second', 'stale write must not reach disk')
+
+  const beforeExternal = await operations.readDocument('alpha')
+  fs.writeFileSync(path.join(userDir, 'alpha.md'), formatUserPersonaMarkdown({ id: 'alpha', name: 'Alpha', body: 'edited outside' }), 'utf8')
+  await assert.rejects(
+    operations.saveDocument({ id: 'alpha', name: 'Alpha', body: 'would overwrite' }, beforeExternal.revision),
+    (error) => error.code === 'conflict',
+  )
+  assert.equal((await operations.readDocument('alpha')).body, 'edited outside')
+
+  fs.writeFileSync(path.join(userDir, 'broken.md'), 'user content that is not valid', 'utf8')
+  const revisionBeforeBrokenSave = catalog.getSnapshot().revision
+  await assert.rejects(
+    operations.saveDocument({ id: 'broken', name: 'Broken', body: 'new body' }, null),
+    (error) => error.code === 'conflict',
+  )
+  assert.equal(fs.readFileSync(path.join(userDir, 'broken.md'), 'utf8'), 'user content that is not valid')
+  assert.equal(catalog.getSnapshot().revision, revisionBeforeBrokenSave)
+
+  await assert.rejects(
+    operations.saveDocument({ id: 'bad', name: 'Bad', body: '   ' }, null),
+    (error) => error.code === 'invalid',
+  )
+  await assert.rejects(operations.readDocument('missing'), (error) => error.code === 'not-found')
+
+  const override = await operations.saveDocument({ id: 'default', name: 'My Default', body: 'user default' }, null)
+  assert.equal(override.origin, 'user')
+  assert.equal(catalog.get('default').origin, 'user')
+  assert.equal(catalog.resolve(null).doc.body, 'user default')
+
+  const copied = await operations.saveDocument({ ...builtin, id: 'copy-of-default' }, null)
+  assert.equal(copied.id, 'copy-of-default')
+  assert.equal(copied.origin, 'user')
+
+  await assert.rejects(
+    operations.deleteDocument('default', created.revision),
+    (error) => error.code === 'conflict',
+    'a stale revision cannot delete a user override',
+  )
+  assert.equal(fs.existsSync(path.join(userDir, 'default.md')), true)
+  assert.deepEqual(await operations.deleteDocument('default', override.revision), { id: 'default' })
+  assert.equal(fs.existsSync(path.join(userDir, 'default.md')), false)
+  assert.equal(catalog.get('default').origin, 'bundled', 'deleting the override exposes the bundled default again')
+  assert.equal(catalog.resolve(null).doc.body, 'bundled default')
+  await assert.rejects(
+    operations.deleteDocument('default', override.revision),
+    (error) => error.code === 'conflict',
+  )
+  await assert.rejects(operations.deleteDocument('../escape', override.revision), (error) => error.code === 'invalid')
+  await assert.rejects(operations.deleteDocument('copy-of-default', null), (error) => error.code === 'invalid')
+  assert.deepEqual(await operations.deleteDocument('copy-of-default', copied.revision), { id: 'copy-of-default' })
+  assert.equal(catalog.get('copy-of-default'), undefined)
+
+  const files = fs.readdirSync(userDir)
+  assert.equal(files.some((name) => name.endsWith('.tmp')), false)
+  assert.equal(fs.existsSync(path.join(bundledDir, 'copy-of-default.md')), false)
+})
+
+test('persona HTTP handler validates requests and maps document operations', async (t) => {
+  const bundledDir = makeTempDir(t)
+  const userDir = makeTempDir(t, 'persona-http-')
+  writeAuthorPersona(bundledDir, 'default.md', { id: 'default', name: 'Default', body: 'bundled default' })
+  const store = new UserPersonaStore({ dir: userDir })
+  const catalog = new PersonaCatalog({
+    sources: [
+      { origin: 'bundled', dir: bundledDir, format: 'author' },
+      { origin: 'user', dir: userDir, format: 'user' },
+    ],
+    logger: { warn() {} },
+  })
+  catalog.load()
+  const operations = new PersonaOperations({ store, catalog })
+  const warnings = []
+  const handler = createPersonaHttpHandler({ operations, logger: { warn: (...args) => warnings.push(args.join(' ')) } })
+
+  const read = await invokePersonaHttp(handler, { body: JSON.stringify({ action: 'read', id: 'default' }) })
+  assert.equal(read.status, 200)
+  assert.equal(read.headers['cache-control'], 'no-store')
+  assert.equal(read.payload.ok, true)
+  assert.equal(read.payload.result.origin, 'bundled')
+  assert.equal(read.payload.result.revision, null)
+
+  const created = await invokePersonaHttp(handler, {
+    body: JSON.stringify({
+      action: 'save',
+      draft: { id: 'alpha', name: 'Alpha', description: 'HTTP saved', body: 'alpha body' },
+      expectedRevision: null,
+    }),
+  })
+  assert.equal(created.status, 200)
+  const alphaRevision = created.payload.result.revision
+  assert.equal(created.payload.result.origin, 'user')
+  assert.equal((await operations.readDocument('alpha')).body, 'alpha body')
+
+  const stale = await invokePersonaHttp(handler, {
+    body: JSON.stringify({
+      action: 'save',
+      draft: { id: 'alpha', name: 'Alpha', description: '', body: 'stale body' },
+      expectedRevision: `${alphaRevision}-old`,
+    }),
+  })
+  assert.equal(stale.status, 409)
+  assert.equal(stale.payload.error.code, 'conflict')
+  assert.equal((await operations.readDocument('alpha')).body, 'alpha body')
+
+  const missing = await invokePersonaHttp(handler, { body: JSON.stringify({ action: 'read', id: 'missing' }) })
+  assert.equal(missing.status, 404)
+  assert.equal(missing.payload.error.code, 'not-found')
+
+  const badDelete = await invokePersonaHttp(handler, {
+    body: JSON.stringify({ action: 'delete', id: 'alpha', expectedRevision: `${alphaRevision}-old` }),
+  })
+  assert.equal(badDelete.status, 409)
+  assert.equal(badDelete.payload.error.code, 'conflict')
+  assert.equal(fs.existsSync(path.join(userDir, 'alpha.md')), true)
+
+  const deleted = await invokePersonaHttp(handler, {
+    body: JSON.stringify({ action: 'delete', id: 'alpha', expectedRevision: alphaRevision }),
+  })
+  assert.equal(deleted.status, 200)
+  assert.deepEqual(deleted.payload.result, { id: 'alpha' })
+  assert.equal(fs.existsSync(path.join(userDir, 'alpha.md')), false)
+  assert.equal(catalog.get('alpha'), undefined)
+
+  const wrongMethod = await invokePersonaHttp(handler, { method: 'GET', body: '' })
+  assert.equal(wrongMethod.status, 405)
+  assert.equal(wrongMethod.headers.allow, 'POST')
+
+  const wrongType = await invokePersonaHttp(handler, { contentType: 'text/plain', body: '{}' })
+  assert.equal(wrongType.status, 415)
+
+  const malformed = await invokePersonaHttp(handler, { body: '{' })
+  assert.equal(malformed.status, 400)
+  assert.equal(malformed.payload.error.code, 'request')
+
+  const unknownAction = await invokePersonaHttp(handler, { body: JSON.stringify({ action: 'rename', id: 'alpha' }) })
+  assert.equal(unknownAction.status, 400)
+  assert.equal(unknownAction.payload.error.code, 'request')
+
+  const oversized = await invokePersonaHttp(handler, {
+    body: 'x'.repeat(PERSONA_API_BODY_LIMIT + 1),
+  })
+  assert.equal(oversized.status, 413)
+  assert.equal(oversized.payload.error.code, 'request')
+  assert.deepEqual(warnings, [])
+})
+
+test('command grammar and version-4 projection keep automatic and explicit selection separate', () => {
   assert.deepEqual(parsePersonaCommandArgs('  on  '), { action: 'on' })
   assert.deepEqual(parsePersonaCommandArgs(' on alpha-1 '), { action: 'on', personaId: 'alpha-1' })
   assert.deepEqual(parsePersonaCommandArgs('off'), { action: 'off' })
   assert.deepEqual(parsePersonaCommandArgs('select beta'), { action: 'select', personaId: 'beta' })
   assert.throws(() => parsePersonaCommandArgs('unknown'), /Usage: \/coreutils-persona/)
   assert.throws(() => parsePersonaCommandArgs('on Bad_ID'), /Invalid persona id/)
-})
 
-test('projection folds settled successful commands and preset selection, and replays deterministically', () => {
-  const header = { agentPreset: 'standard' }
-  let state = initPersonaState(header)
+  let state = initPersonaState({ agentPreset: 'standard' })
   assert.equal(state.enabled, true)
-  assert.equal(state.preset, 'standard')
-  assert.equal(state.personaId, DEFAULT_PERSONA_ID)
-
-  const otherCommand = { type: 'command/run', data: { commandId: 'x', name: 'other', args: ' on bad ' } }
-  assert.equal(applyPersonaState(state, otherCommand), state, 'unrelated events return same reference')
+  assert.equal(state.selectedPersonaId, null)
 
   state = runCommandEvent(state, 'c1', 'on alpha-1')
-  assert.equal(state.enabled, true)
-  assert.equal(state.personaId, 'alpha-1')
-
-  state = runCommandEvent(state, 'c2', 'off', 'error')
-  assert.equal(state.enabled, true, 'failed command must not change switch state')
-  assert.deepEqual(state.pending, {})
-
-  state = runCommandEvent(state, 'c3', 'select beta-2')
-  assert.equal(state.personaId, 'beta-2')
-  assert.equal(state.enabled, true)
-
-  const presetEvent = { type: 'agent-preset/selected', data: { agentPreset: 'cordis' } }
-  state = applyPersonaState(state, presetEvent)
-  assert.equal(state.preset, 'cordis')
-  assert.equal(applyPersonaState(state, presetEvent), state, 'same preset selection returns same reference')
-  assert.equal(applyPersonaState(state, { type: 'agent-preset/selected', data: { agentPreset: null } }), state)
-
-  state = runCommandEvent(state, 'c4', 'off')
+  assert.equal(state.selectedPersonaId, 'alpha-1')
+  state = runCommandEvent(state, 'c2', 'off')
   assert.equal(state.enabled, false)
+  assert.equal(state.selectedPersonaId, 'alpha-1')
+  state = runCommandEvent(state, 'c3', 'on')
+  assert.equal(state.enabled, true)
+  assert.equal(state.selectedPersonaId, 'alpha-1', 'bare on restores the explicit selection')
+
+  state = runCommandEvent(state, 'c4', 'select beta-2', 'error')
+  assert.equal(state.selectedPersonaId, 'alpha-1', 'failed command must not change selection')
+  state = runCommandEvent(state, 'c5', 'select beta-2')
+  assert.equal(state.selectedPersonaId, 'beta-2')
+  state = applyPersonaState(state, { type: 'agent-preset/selected', data: { agentPreset: 'cordis' } })
+  assert.equal(state.preset, 'cordis')
   assert.deepEqual(stateSchema.parse(state), state)
 
-  let replay = initPersonaState(header)
+  let replay = initPersonaState({ agentPreset: 'standard' })
   const events = [
     { type: 'command/run', data: { commandId: 'c1', name: COMMAND_NAME, args: ' on alpha-1' } },
     { type: 'command/done', data: { commandId: 'c1', kind: 'success' } },
-    { type: 'command/run', data: { commandId: 'c3', name: COMMAND_NAME, args: ' select beta-2' } },
-    { type: 'command/done', data: { commandId: 'c3', kind: 'success' } },
+    { type: 'command/run', data: { commandId: 'c5', name: COMMAND_NAME, args: ' select beta-2' } },
+    { type: 'command/done', data: { commandId: 'c5', kind: 'success' } },
     { type: 'agent-preset/selected', data: { agentPreset: 'cordis' } },
   ]
   for (const event of events) replay = applyPersonaState(replay, event)
-  assert.deepEqual(replay, { ...state, personaId: 'beta-2', enabled: true, preset: 'cordis' })
-})
+  assert.deepEqual(replay, state)
 
-test('projection wire view memoizes reference and marks unsupported presets', () => {
-  let revision = 1
-  const catalog = { getSnapshot: () => ({ revision, items: [{ id: 'default', name: 'Default', description: '' }] }) }
-  const projection = createPersonaProjection(() => catalog.getSnapshot())
+  let snapshot = {
+    revision: 1,
+    items: [
+      { id: 'default', name: 'Default', description: '', origin: 'bundled' },
+      { id: 'alpha', name: 'Alpha', description: '', origin: 'user' },
+    ],
+  }
+  const projection = createPersonaProjection({
+    getCatalogSnapshot: () => snapshot,
+    resolvePersona: (selectedId) => {
+      if (selectedId === 'alpha') return { doc: { id: 'alpha' }, missingPersonaId: null }
+      if (selectedId === 'ghost') return { doc: { id: 'default' }, missingPersonaId: 'ghost' }
+      return { doc: { id: 'default' }, missingPersonaId: null }
+    },
+  })
   assert.equal(projection.key, PROJECTION_KEY)
   assert.equal(projection.stateVersion, STATE_VERSION)
   assert.equal(projection.wire.summary, false)
 
-  const minimalState = { ...initPersonaState({ agentPreset: 'minimal' }) }
-  const view = projection.wire.view(minimalState)
-  assert.equal(view.supported, false)
-  assert.equal(projection.wire.view(minimalState), view, 'same state reuses view reference')
-  assert.deepEqual(viewSchema.parse(view), view)
+  const automatic = projection.wire.view(initPersonaState({ agentPreset: 'minimal' }))
+  assert.equal(automatic.supported, false)
+  assert.equal(automatic.selectedPersonaId, null)
+  assert.equal(automatic.effectivePersonaId, 'default')
+  assert.equal(automatic.missingPersonaId, null)
+  assert.equal(projection.wire.view(initPersonaState({ agentPreset: 'minimal' })), automatic)
+  assert.deepEqual(viewSchema.parse(automatic), automatic)
 
-  revision = 2
-  assert.notEqual(projection.wire.view(minimalState), view, 'catalog revision change produces fresh view')
+  const missing = projection.wire.view({ ...state, selectedPersonaId: 'ghost', preset: 'standard' })
+  assert.equal(missing.selectedPersonaId, 'ghost')
+  assert.equal(missing.effectivePersonaId, 'default')
+  assert.equal(missing.missingPersonaId, 'ghost')
+
+  snapshot = { ...snapshot, revision: 2 }
+  const revised = projection.wire.view(initPersonaState({ agentPreset: 'minimal' }))
+  assert.notEqual(revised, automatic, 'catalog revision change produces a fresh view')
 })
 
 function createSectionHarness() {
@@ -197,7 +463,7 @@ function createSectionHarness() {
     },
   }
 
-  function addAgent(id, preset, enabled = false, personaId = 'default') {
+  function addAgent(id, preset, enabled = false, selectedPersonaId = null) {
     const session = { id }
     const agent = {
       id,
@@ -214,7 +480,7 @@ function createSectionHarness() {
         },
       },
     }
-    states.set(session, { preset, enabled, personaId, pending: {} })
+    states.set(session, { preset, enabled, selectedPersonaId, pending: {} })
     return agent
   }
 
@@ -222,77 +488,83 @@ function createSectionHarness() {
     return registrations.filter((entry) => entry.agent === agent && !entry.disposed).map((entry) => entry.def)
   }
 
+  const resolvePersona = (selectedId) => {
+    if (selectedId !== null && personas.has(selectedId)) return { doc: personas.get(selectedId), missingPersonaId: null }
+    return {
+      doc: personas.get('default'),
+      missingPersonaId: selectedId !== null ? selectedId : null,
+    }
+  }
+
   const controller = createPersonaOverrideController({
     systemPrompt,
     readState: (session) => states.get(session),
-    getPersona: (id) => personas.get(id),
+    resolvePersona,
   })
 
   return { controller, states, personas, addAgent, activeDefs, registrations }
 }
 
-test('override controller registers only while enabled on a supported preset with an existing persona', () => {
+test('override controller resolves automatic, explicit, and missing choices through one library rule', () => {
   const h = createSectionHarness()
-  const agent = h.addAgent('a', 'standard')
+  const agent = h.addAgent('a', 'standard', true, null)
+  h.personas.set('default', { id: 'default', body: 'default {{literal}} body' })
   h.personas.set('alpha', { id: 'alpha', body: 'alpha {{literal}} body' })
 
   h.controller.sync(agent)
-  assert.equal(h.activeDefs(agent).length, 0, 'disabled agent gets no section override')
-
-  h.states.get(agent.session).enabled = true
-  h.states.get(agent.session).personaId = 'alpha'
-  h.controller.sync(agent)
   assert.equal(h.activeDefs(agent).length, 1)
-  const def = h.activeDefs(agent)[0]
-  assert.equal(def.name, PERSONA_SECTION_NAME)
-  assert.equal(def.order, 0)
-  assert.equal(def.interpolate, false)
-  assert.equal(def.complete, undefined)
-  assert.equal(def.text({ session: agent.session }), 'alpha {{literal}} body')
+  assert.equal(h.activeDefs(agent)[0].name, PERSONA_SECTION_NAME)
+  assert.equal(h.activeDefs(agent)[0].interpolate, false)
+  assert.equal(h.activeDefs(agent)[0].text({ session: agent.session }), 'default {{literal}} body')
+
+  h.states.get(agent.session).selectedPersonaId = 'alpha'
+  h.controller.sync(agent)
+  assert.equal(h.activeDefs(agent)[0].text({ session: agent.session }), 'alpha {{literal}} body')
 
   h.personas.set('alpha', { id: 'alpha', body: 'alpha updated body' })
+  assert.equal(h.activeDefs(agent)[0].text({ session: agent.session }), 'alpha updated body')
+
+  h.states.get(agent.session).selectedPersonaId = 'vanished'
   h.controller.sync(agent)
   assert.equal(h.activeDefs(agent).length, 1)
-  assert.equal(h.activeDefs(agent)[0].text({ session: agent.session }), 'alpha updated body')
+  assert.equal(h.activeDefs(agent)[0].text({ session: agent.session }), 'default {{literal}} body')
 
   h.states.get(agent.session).enabled = false
   h.controller.sync(agent)
-  assert.equal(h.activeDefs(agent).length, 0, 'turning off releases the override so the preset persona applies')
-
-  h.states.get(agent.session).enabled = true
-  h.controller.sync(agent)
-  assert.equal(h.activeDefs(agent).length, 1)
-
-  h.states.get(agent.session).personaId = 'missing'
-  h.controller.sync(agent)
   assert.equal(h.activeDefs(agent).length, 0)
 
-  h.states.get(agent.session).personaId = 'alpha'
+  h.states.get(agent.session).enabled = true
+  h.states.get(agent.session).selectedPersonaId = 'alpha'
   h.controller.sync(agent)
   assert.equal(h.activeDefs(agent).length, 1)
 
   h.states.get(agent.session).preset = 'minimal'
   h.controller.sync(agent)
-  assert.equal(h.activeDefs(agent).length, 0, 'unsupported preset never receives the override')
+  assert.equal(h.activeDefs(agent).length, 0)
 
   h.states.get(agent.session).preset = 'cordis'
   h.controller.sync(agent)
   assert.equal(h.activeDefs(agent).length, 1)
 
-  const other = h.addAgent('b', 'minimal', true, 'alpha')
-  h.controller.sync(other)
-  assert.equal(h.activeDefs(other).length, 0)
+  h.personas.delete('default')
+  h.states.get(agent.session).selectedPersonaId = 'vanished'
+  h.controller.sync(agent)
+  assert.equal(h.activeDefs(agent).length, 0, 'without a default document no replacement text is invented')
 
+  h.personas.set('default', { id: 'default', body: 'default restored' })
+  h.states.get(agent.session).selectedPersonaId = 'alpha'
+  h.controller.sync(agent)
+  assert.equal(h.activeDefs(agent).length, 1)
   h.controller.dispose()
   assert.equal(h.activeDefs(agent).length, 0)
-  assert.equal(h.activeDefs(other).length, 0)
 })
 
-function createFakePluginHost() {
+function createFakePluginHost({ withWebServer = false } = {}) {
   const effects = []
   const listeners = new Map()
   const agents = []
   const sections = []
+  const routes = []
   const host = {
     projectionDef: null,
     commandDef: null,
@@ -336,9 +608,30 @@ function createFakePluginHost() {
       list.push(fn)
       listeners.set(event, list)
     },
+    inject(deps, callback) {
+      if (!deps.includes('webServer') || !host.webServer) return
+      callback({
+        effect(fn) {
+          const cleanup = fn()
+          if (typeof cleanup === 'function') effects.push(cleanup)
+        },
+        webServer: host.webServer,
+      })
+    },
   }
 
   host.ctx = ctx
+  host.routes = routes
+  if (withWebServer) {
+    host.webServer = {
+      register(route) {
+        routes.push(route)
+        return () => {
+          route.disposed = true
+        }
+      },
+    }
+  }
   host.addAgent = (id, preset) => {
     const session = { id, header: { agentPreset: preset }, events: [] }
     const agent = {
@@ -359,6 +652,11 @@ function createFakePluginHost() {
     agents.push(agent)
     return agent
   }
+  host.stateOf = (session) => {
+    let state = host.projectionDef.init(session.header)
+    for (const event of session.events) state = host.projectionDef.apply(state, event)
+    return state
+  }
   host.activeDefs = (agent) => sections.filter((entry) => entry.agent === agent && !entry.disposed).map((entry) => entry.def)
   host.emit = (event, ...args) => {
     for (const fn of listeners.get(event) ?? []) fn(...args)
@@ -377,16 +675,66 @@ function createFakePluginHost() {
   return host
 }
 
-test('plugin apply wires commands, projection, agent lifecycle and cleanup', async (t) => {
-  const dir = makeTempDir(t)
-  writePersona(dir, 'default.md', { id: 'default', name: 'Default', body: 'default body' })
-  writePersona(dir, 'alpha.md', { id: 'alpha', name: 'Alpha', body: 'alpha body' })
-  writePersona(dir, 'beta.md', { id: 'beta', name: 'Beta', body: 'beta body' })
+async function invokePersonaHttp(handler, {
+  method = 'POST',
+  contentType = 'application/json',
+  body = '{}',
+} = {}) {
+  const request = Readable.from([Buffer.from(body)])
+  request.method = method
+  request.headers = {
+    'content-type': contentType,
+    ...(Buffer.byteLength(body) > PERSONA_API_BODY_LIMIT
+      ? { 'content-length': String(Buffer.byteLength(body)) }
+      : {}),
+  }
 
-  const host = createFakePluginHost()
+  return new Promise((resolve, reject) => {
+    const response = {
+      statusCode: 0,
+      headers: {},
+      setHeader(name, value) {
+        this.headers[name.toLowerCase()] = value
+      },
+      end(text) {
+        try {
+          resolve({ status: this.statusCode, headers: this.headers, payload: JSON.parse(text) })
+        } catch (error) {
+          reject(error)
+        }
+      },
+    }
+    handler(request, response).catch(reject)
+  })
+}
+
+test('plugin apply writes the canonical user library, selects any source, and falls back on deletion', async (t) => {
+  const home = makeTempDir(t, 'persona-home-')
+  const importedDir = makeTempDir(t, 'persona-import-')
+  const previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+  })
+
+  const userDir = path.join(home, 'data', 'dsh-meteo-plugin-kit', 'personas')
+  writeAuthorPersona(importedDir, 'alpha.md', { id: 'alpha', name: 'Imported Alpha', body: 'imported alpha body' })
+  writeAuthorPersona(importedDir, 'beta.md', { id: 'beta', name: 'Imported Beta', body: 'beta body' })
+  const bundledDefault = fs.readFileSync(new URL('../../components/persona/personas/default.md', import.meta.url), 'utf8')
+  const defaultBody = parsePersonaMarkdown(bundledDefault).body
+
+  const host = createFakePluginHost({ withWebServer: true })
   const existing = host.addAgent('s1', 'standard')
-  await apply(host.ctx, { personaDir: dir })
+  assert.equal(await apply(host.ctx, { personaDir: importedDir }), undefined, 'plugin apply must not return an effect value')
+  const userStore = new UserPersonaStore({ dir: userDir })
 
+  assert.equal(fs.existsSync(userDir), true, 'activation creates the canonical user library')
+  assert.equal(host.routes.length, 1)
+  assert.equal(host.routes[0].kind, 'exact')
+  assert.equal(host.routes[0].path, PERSONA_API_PATH)
+  assert.equal(host.routes[0].auth, 'required')
+  assert.equal(typeof host.routes[0].handler, 'function')
   assert.equal(host.projectionDef.key, PROJECTION_KEY)
   assert.equal(host.projectionDef.stateVersion, STATE_VERSION)
   assert.equal(host.commandDef.name, COMMAND_NAME)
@@ -394,36 +742,86 @@ test('plugin apply wires commands, projection, agent lifecycle and cleanup', asy
   assert.equal(host.commandDef.handler({ rawInput: 'on alpha' }).kind, 'success')
   assert.equal(host.commandDef.handler({ rawInput: 'bad' }).kind, 'error')
   assert.equal(host.activeDefs(existing).length, 1)
-  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'default body')
+  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), defaultBody)
+  assert.equal(host.stateOf(existing.session).selectedPersonaId, null)
 
   host.runCommand(existing, 'c1', 'on alpha')
-  assert.equal(host.activeDefs(existing).length, 1)
-  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'alpha body')
+  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'imported alpha body')
 
-  host.runCommand(existing, 'c2', 'select beta')
-  assert.equal(host.activeDefs(existing).length, 1)
-  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'beta body')
+  const saved = await userStore.save({ id: 'alpha', name: 'User Alpha', body: 'user alpha body' }, null)
+  assert.equal(saved.origin, 'user')
+  const overrideDeadline = Date.now() + 3000
+  while (host.activeDefs(existing)[0].text({ session: existing.session }) !== 'user alpha body' && Date.now() < overrideDeadline) {
+    await delay(60)
+  }
+  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'user alpha body')
+  assert.equal(fs.existsSync(path.join(importedDir, 'alpha.md')), true, 'writing a user override leaves imports untouched')
 
-  host.runCommand(existing, 'c3', 'off')
+  const gamma = await userStore.save({ id: 'gamma', name: 'Gamma', body: 'gamma body' }, null)
+  const gammaDeadline = Date.now() + 3000
+  while (host.commandDef.handler({ rawInput: 'select gamma' }).kind !== 'success' && Date.now() < gammaDeadline) {
+    await delay(60)
+  }
+  host.runCommand(existing, 'c2', 'select gamma')
+  const gammaActiveDeadline = Date.now() + 3000
+  while (host.activeDefs(existing)[0].text({ session: existing.session }) !== 'gamma body' && Date.now() < gammaActiveDeadline) {
+    await delay(60)
+  }
+  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'gamma body')
+  assert.equal(gamma.origin, 'user')
+
+  fs.rmSync(path.join(userDir, 'gamma.md'))
+  const fallbackDeadline = Date.now() + 3000
+  while (host.activeDefs(existing)[0].text({ session: existing.session }) !== defaultBody && Date.now() < fallbackDeadline) {
+    await delay(60)
+  }
+  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), defaultBody)
+  const missingView = host.projectionDef.wire.view(host.stateOf(existing.session))
+  assert.equal(missingView.selectedPersonaId, 'gamma')
+  assert.equal(missingView.effectivePersonaId, 'default')
+  assert.equal(missingView.missingPersonaId, 'gamma')
+  assert.equal(missingView.personas.some((item) => item.id === 'gamma'), false)
+
+  writeUserPersona(userDir, { id: 'gamma', name: 'Gamma Restored', body: 'restored gamma body' })
+  const restoreDeadline = Date.now() + 3000
+  while (host.activeDefs(existing)[0].text({ session: existing.session }) !== 'restored gamma body' && Date.now() < restoreDeadline) {
+    await delay(60)
+  }
+  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'restored gamma body')
+
+  host.runCommand(existing, 'c3', 'select alpha')
+  fs.rmSync(path.join(userDir, 'alpha.md'))
+  const revealDeadline = Date.now() + 3000
+  while (host.activeDefs(existing)[0].text({ session: existing.session }) !== 'imported alpha body' && Date.now() < revealDeadline) {
+    await delay(60)
+  }
+  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'imported alpha body')
+  const revealedView = host.projectionDef.wire.view(host.stateOf(existing.session))
+  assert.equal(revealedView.effectivePersonaId, 'alpha')
+  assert.equal(revealedView.missingPersonaId, null)
+  assert.equal(revealedView.personas.find((item) => item.id === 'alpha').origin, 'imported')
+
+  writeUserPersona(userDir, { id: 'alpha', name: 'User Alpha Restored', body: 'restored alpha body' })
+  const alphaDeadline = Date.now() + 3000
+  while (host.activeDefs(existing)[0].text({ session: existing.session }) !== 'restored alpha body' && Date.now() < alphaDeadline) {
+    await delay(60)
+  }
+  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'restored alpha body')
+  host.runCommand(existing, 'c4', 'off')
   assert.equal(host.activeDefs(existing).length, 0)
+  host.runCommand(existing, 'c5', 'on', 'success')
+  assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'restored alpha body')
 
-  host.runCommand(existing, 'c4', 'on alpha', 'error')
-  assert.equal(host.activeDefs(existing).length, 0, 'failed command does not enable the override')
-
-  host.runCommand(existing, 'c5', 'on alpha')
-  assert.equal(host.activeDefs(existing).length, 1)
   host.append(existing, { type: 'agent-preset/selected', data: { agentPreset: 'minimal' } })
-  assert.equal(host.activeDefs(existing).length, 0, 'switching to an unsupported preset releases the override')
+  assert.equal(host.activeDefs(existing).length, 0)
   host.append(existing, { type: 'agent-preset/selected', data: { agentPreset: 'ptc' } })
   assert.equal(host.activeDefs(existing).length, 1)
 
   const created = host.addAgent('s2', 'cordis')
   host.emit('agent/created', { agent: created })
-  assert.equal(host.activeDefs(created).length, 1, 'new agent starts enabled with the default persona')
-  assert.equal(host.activeDefs(created)[0].text({ session: created.session }), 'default body')
-  host.runCommand(created, 'c6', 'on alpha')
-  assert.equal(host.activeDefs(created).length, 1)
-  assert.equal(host.activeDefs(created)[0].text({ session: created.session }), 'alpha body')
+  assert.equal(host.activeDefs(created)[0].text({ session: created.session }), defaultBody)
+  host.runCommand(created, 'c6', 'select beta')
+  assert.equal(host.activeDefs(created)[0].text({ session: created.session }), 'beta body')
 
   host.emit('agent/disposed', { agent: created })
   assert.equal(host.activeDefs(created).length, 0)
@@ -431,34 +829,23 @@ test('plugin apply wires commands, projection, agent lifecycle and cleanup', asy
   await host.cleanup()
   assert.equal(host.activeDefs(existing).length, 0)
   assert.equal(host.projectionDisposed, true)
+  assert.equal(host.routes[0].disposed, true)
 })
 
-test('plugin apply reconciles active overrides when persona files change on disk', async (t) => {
-  const dir = makeTempDir(t)
-  writePersona(dir, 'alpha.md', { id: 'alpha', name: 'Alpha', body: 'alpha first body' })
+test('plugin apply still provides persona selection without a web server', async (t) => {
+  const home = makeTempDir(t, 'persona-home-headless-')
+  const previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+  })
 
   const host = createFakePluginHost()
   const agent = host.addAgent('s1', 'standard')
-  await apply(host.ctx, { personaDir: dir })
-
-  host.runCommand(agent, 'c1', 'on alpha')
+  assert.equal(await apply(host.ctx, {}), undefined)
+  assert.equal(host.commandDef.name, COMMAND_NAME)
   assert.equal(host.activeDefs(agent).length, 1)
-
-  fs.rmSync(path.join(dir, 'alpha.md'))
-  const removeDeadline = Date.now() + 3000
-  while (host.activeDefs(agent).length > 0 && Date.now() < removeDeadline) {
-    await delay(60)
-  }
-  assert.equal(host.activeDefs(agent).length, 0, 'removing the selected file releases the override')
-
-  writePersona(dir, 'alpha.md', { id: 'alpha', name: 'Alpha', body: 'alpha second body' })
-  const addDeadline = Date.now() + 3000
-  while (host.activeDefs(agent).length === 0 && Date.now() < addDeadline) {
-    await delay(60)
-  }
-  assert.equal(host.activeDefs(agent).length, 1, 're-adding the selected file restores the override')
-  assert.equal(host.activeDefs(agent)[0].text({ session: agent.session }), 'alpha second body')
-
   await host.cleanup()
   assert.equal(host.activeDefs(agent).length, 0)
 })

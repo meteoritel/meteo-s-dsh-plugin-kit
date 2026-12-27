@@ -142,33 +142,58 @@ MCP 工具的 `outputSchema` 在工具定义到达插件之前已由 `@deepseek-
 ### 使用方式
 
 - 打开输入框的模型选择菜单，点击「人格提示词」进入面板。
-- 面板提供会话级开关与人格文件列表。新会话默认开启并选择 `default`，其正文来自包内 `components/persona/personas/default.md`。开启后从下一次模型步骤的提示词组装边界起生效；关闭后恢复该预设原本的 `persona.prefix`。会话中显式关闭的选择随会话事件保留。
+- 面板提供会话级开关与全部可用人格预设。新会话默认开启并处于自动选择：使用当前生效的 `default` 文档，包内正文位于 `components/persona/personas/default.md`。选择任意其他 ID 后，该显式选择随会话事件保留；关闭再开启会恢复原来的自动或显式选择。开启后从下一次模型步骤的提示词组装边界起生效，关闭后恢复该预设原本的 `persona.prefix`。
+- 面板第一行是「编辑人格文档」入口。点击后在根级覆盖层打开居中的模态 Markdown 编辑器，不依附于模型菜单的临时面板；点击菜单外可以关闭菜单，但不会关闭编辑弹窗或丢失草稿。编辑器只包含文档名、展示标题、展示介绍和正文四个字段，不提供预览或模板语法。正文在宽裕的可滚动表单区中编辑，保存与删除固定在底部；不自动保存，也不跨页面刷新保留草稿。
+- 文档名在创建时输入，创建后作为稳定 ID 与文件名不可修改；正文原样保存，不解析 `{{...}}`。编辑全局人格库不依赖当前会话预设是否支持切换。点击遮罩不关闭弹窗；关闭、新建或重新读取遇到未保存修改时先显示放弃确认，取消后内容不变，Escape 同样受此保护。保存失败或修订冲突保留草稿，只有保存成功或明确放弃才清除编辑内容。
+- 点击「保存」后写入规范用户库并立即刷新预设列表。「新建」从空文档开始，新建文档不会自动切换当前会话的选择。编辑内置或导入文档并保存会生成同 ID 的用户覆盖，原只读文件不变。删除只对用户文档可用，采用编辑器内两步确认；删除用户覆盖后恢复同名的内置或导入版本，删除用户独有文档时沿用所选文件消失的回退规则。保存或删除遇到外部修改时保留编辑内容并提示重新读取。
 - 支持 `standard`、`ptc`、`cordis` 三个预设；`minimal`（`complete: true` 独占提示词）与 `chat` 不支持，面板会显示原因并禁用控件。
 - 斜杠命令：`/coreutils-persona on [id]`、`/coreutils-persona off`、`/coreutils-persona select <id>`。
+- 开启状态下，显式选择的文件消失时会改用当前生效的 `default` 文档并保留原 ID；文件恢复后自动回到原选择。若当前没有 `default` 文档，则释放覆盖，恢复预设原人格，不生成代替文案。
 
 ### 配置与文件格式
 
-根组件行标识为 `meteo-persona`，配置与实现位于 `components/persona/`。`personaDir` 用于追加外部人格 `.md` 文件目录，支持 `~/` 开头；后加载目录中相同 `id` 覆盖包内文件。
+根组件行标识为 `meteo-persona`，配置与实现位于 `components/persona/`。用户可写的持久化人格库固定在 DSH home 的 `data/dsh-meteo-plugin-kit/personas/` 下；默认即 `~/.dsh/data/dsh-meteo-plugin-kit/personas/`，配置了 `DSH_HOME` 时随该 home 解析。插件激活时创建此目录，每位预设对应一份 `<id>.md` 文件，没有额外索引或数据库。
+
+可选配置 `personaDir` 继续用于导入外部人格目录，支持 `~/` 开头。导入目录与包内目录都是只读来源；插件保存文档时只写规范用户库，不会修改导入文件或包内文件。同一 ID 的生效顺序为包内、导入、用户库，后一项覆盖前一项，因此删除用户覆盖文档后会重新显示同名的导入文档或包内文档。
+
+用户库文件必须声明格式版本、显式 ID，并让文件名与 ID 一致：
 
 ```markdown
 ---
-id: default
-name: 示例人格（占位）
-description: 开启开关时替换人格前缀的外部提示词占位文件
+schema_version: 1
+id: example
+name: "示例人格"
+description: "可选的单行说明"
 ---
 你是一个正在使用外部挂载人格提示词的助手。
 此 Markdown 正文会在会话人格开关开启时原样注入，不解析 {{...}} 模板变量。
 ```
 
-frontmatter 只接受扁平 `key: value` 标量，`id` 匹配 `[a-z0-9-]+`，`name` 必填非空；省略 `id` 时取文件名去扩展名。正文去除首尾空白后必须非空。目录由 `fs.watch` 监听并以防抖方式原子刷新内存快照；单个非法文件记录警告并跳过，不影响其余文件。开启状态下所选文件被删除或变为空时，覆盖自动释放并回退到预设原本的人格前缀；文件恢复后重新生效。
+frontmatter 只接受扁平 `key: value` 字段，`id` 匹配 `[a-z0-9-]+`，`name` 必填非空，名称与说明为单行文本；正文去除首尾空白后必须非空。用户库只接受 `schema_version: 1` 与已知字段，ID 必须与 `<id>.md` 文件名一致；不支持的文件版本、格式错误或文件名不匹配的文件会记录具体路径并跳过，不会被自动改写。包内与导入的作者文件允许省略 `schema_version` 和 `id`，省略 ID 时取文件名去扩展名，但旧用户库文件同样需要显式版本。目录由 `fs.watch` 监听并以防抖方式原子刷新内存快照；单个非法文件不影响其余文件。
 
-### 内部数据流
+### 文档读写接口
 
-- Host 插件只依赖 DSH 的 `sessionProjections`、`commands`、`systemPrompt` 与 `agents` 服务，不引用 Bash 或 PTC。
-- 补丁不覆写预设的 `persona` 行，也不向预设插入人格段。组件在 `agent.ctx`（Agent 作用域，优先级高于预设作用域）注册 `deployment:persona-prefix` 段，且只在开关开启、预设受支持、所选文件存在时注册；关闭、文件缺失或预设不受支持时释放注册，让预设原本的 `persona.prefix` 自动生效，不使用硬编码回退文案，也不设置 `complete`。
+Host 操作边界提供 `readDocument(id)`、`saveDocument(draft, expectedRevision)` 与 `deleteDocument(id, expectedRevision)`，不依赖视图组件。
+
+- `readDocument(id)` 返回当前生效的 `{ id, name, description, body, origin, revision }`。`origin` 为 `bundled`、`imported` 或 `user`；只有用户库文档带内容修订值，内置和导入文档的 `revision` 为 `null`。
+- `saveDocument(draft, expectedRevision)` 只写用户库。`expectedRevision` 为 `null` 表示新建，目标 `<id>.md` 已存在时返回冲突，即使现有文件格式无效；以新 ID 新建可复制内置或导入文档，以仅存在于只读来源的 ID 新建会生成用户覆盖文档。
+- 更新必须传入当前用户文件的内容修订值；外部编辑器已改动文件、文件消失或目标不是有效用户文档时返回冲突，不覆盖用户内容。保存先完整校验草稿，再在同目录写临时文件并原子替换，成功后才刷新目录快照并返回新修订值；失败不改变目录。保存文档不会改变会话开关或选择。
+- `deleteDocument(id, expectedRevision)` 只删除用户库文件，必须携带当前内容修订值。删除与保存共用串行队列；目标消失、内容变化或不是有效用户文档时返回冲突，确认成功后立即刷新目录。它不会删除内置或导入文件，也不改变会话选择。
+- 接口返回明确区分无效草稿、文档不存在与冲突的错误，人格正文不会写入斜杠命令或会话事件。
+
+### 本地编辑接口
+
+界面通过精确路径 `POST /meteo-persona/api/document` 调用上述操作，请求体为 JSON，动作为 `read`、`save` 或 `delete`，请求体上限为 1 MiB。`read` 携带 ID；`save` 携带草稿与期望修订值；`delete` 携带 ID 与用户文件修订值。成功返回 `{ ok: true, result }`，失败返回 `{ ok: false, error: { code, message } }`，并按无效请求、文档不存在和修订冲突区分状态码。
+
+路由只注册在存在 `webServer` 的 Host 组合中，卸载插件时一并释放；没有 Web 服务的组合仍可提供会话人格选择与注入。路由显式要求已认证访问，由 DSH WebServer/Connection 统一执行认证和同源、跨站来源校验。Client 按页面基址使用相对地址请求，兼容反向代理前缀与桌面壳的同源转发；不另设令牌、CORS 放行或通用文件路径参数。
+
+### 数据流与状态
+
+- Host 插件的核心依赖是 DSH 的 `sessionProjections`、`commands`、`systemPrompt` 与 `agents` 服务，可选使用 `webServer` 注册本地编辑路由，不引用 Bash 或 PTC。
+- 补丁不覆写预设的 `persona` 行，也不向预设插入人格段。组件在 `agent.ctx`（Agent 作用域，优先级高于预设作用域）注册 `deployment:persona-prefix` 段，且只在开关开启、预设受支持、当前解析得到文档时注册；关闭、没有可用文档或预设不受支持时释放注册，让预设原本的 `persona.prefix` 自动生效，不使用硬编码回退文案，也不设置 `complete`。目录解析结果是运行时、投影和文档接口共用的唯一选择依据。
 - 开关操作通过内置远程命令入口执行 `/coreutils-persona`，写入标准 `command/run` 与 `command/done` 会话事件，不新增自定义事件类型。
-- 会话投影 `coreutilsPersona` 使用纯函数 reducer 维护 `{ preset, enabled, personaId, pending }`。初始状态为开启并选择 `default`；只有配对命令以 `success` 结束才应用参数，并折叠 `agent-preset/selected` 跟踪当前预设。`stateVersion` 为 `3`，重启、resume 与 fork 可从会话日志确定性重建；Zod schema 校验状态与 wire 视图。
-- 投影通过 `wire.view` 向 Client 推送 `{ preset, supported, enabled, personaId, personas }`，Client 通过 `useProjection('coreutilsPersona')` 读取且不维护本地乐观状态，失败通过菜单宿主的 `reportFailure` 提示。
+- 会话投影 `coreutilsPersona` 使用纯函数 reducer 维护 `{ preset, enabled, selectedPersonaId, pending }`。初始状态为开启且 `selectedPersonaId: null`，表示跟随库默认选择；只有配对命令以 `success` 结束才应用参数，并折叠 `agent-preset/selected` 跟踪当前预设。`stateVersion` 为 `4`，重启、resume 与 fork 可从会话日志重建；旧的投影检查点会被丢弃并重放，不需要迁移会话文件。Zod schema 校验状态与 wire 视图。
+- 投影通过 `wire.view` 向 Client 推送 `{ preset, supported, enabled, selectedPersonaId, effectivePersonaId, missingPersonaId, personas }`。其中列表项包含来源 `origin`，正文不进入投影。Client 通过 `useProjection('coreutilsPersona')` 读取且不维护本地乐观状态，失败通过菜单宿主的 `reportFailure` 提示。
 - Host 监听 `agent/created`、`agent/disposed`、`session/event` 与人格目录快照变化，同步存活 Agent 的覆盖注册；插件卸载或停用时释放全部覆盖并关闭目录监听。
 
 ## 安装
@@ -199,7 +224,7 @@ echo "$DSH_COREUTILS_BASH"; command -v ls; ls --version
 
 ## 名称与稳定协议
 
-包名、公开子路径、本插件拥有的补丁行标识与 Client 模块标识保持 `dsh-meteo-plugin-kit` 或 `meteo-*`；界面显示标题与简介由根目录和组件目录下的 `locale/*.json` 提供。版本 `2.0.0` 使用新的模块入口，不保留旧包名或旧子路径别名。
+包名、公开子路径、本插件拥有的补丁行标识与 Client 模块标识保持 `dsh-meteo-plugin-kit` 或 `meteo-*`；界面显示标题与简介由根目录和组件目录下的 `locale/*.json` 提供。版本 `2.0.1` 使用新的模块入口，不保留旧包名或旧子路径别名。
 
 以下名称描述运行时或已写入会话日志的协议，不随插件名称改变：
 

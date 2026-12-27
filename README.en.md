@@ -142,33 +142,58 @@ For MCP tools, `@deepseek-ai/dsh-mcp-client` already filters `outputSchema` thro
 ### Usage
 
 - Open the composer's model selection menu and choose **Persona prompt** to open the pane.
-- The pane provides a per-session switch and persona file list. New sessions start enabled with `default`, whose body comes from `components/persona/personas/default.md`. Enabling takes effect at the next model step's prompt assembly boundary; disabling restores the preset's original `persona.prefix`. An explicit off choice is retained in session events.
+- The pane provides a per-session switch and every available persona preset. New sessions start enabled in automatic mode and use the currently effective `default` document, whose bundled body lives at `components/persona/personas/default.md`. Selecting any other ID retains that explicit selection in session events; turning the switch off and on again restores the previous automatic or explicit choice. Enabling takes effect at the next model step's prompt assembly boundary; disabling restores the preset's original `persona.prefix`.
+- The first row of the pane is **Edit persona document**. It opens a centered modal Markdown editor in the root overlay instead of inside the temporary model-menu pane. Clicking outside the menu can close the menu without closing the editor or losing the draft. The editor has only document name, display title, description, and body fields, without previews or template syntax. The body is edited in a spacious scrollable form while Save and Delete stay fixed at the bottom. The editor does not autosave or preserve drafts across a page reload.
+- The document name is entered when creating a document and then remains a fixed ID and filename; the body is saved verbatim and `{{...}}` is not interpolated. Editing the global persona library does not depend on whether the current session's preset supports switching. Clicking the backdrop does not close the dialog. Closing, starting a new document, or reloading with unsaved edits first asks for discard confirmation, and cancelling keeps the form intact; Escape follows the same rule. Failed saves and revision conflicts keep the draft, which is cleared only after a successful save or an explicit discard.
+- **Save** writes to the canonical user library and immediately refreshes the preset list. **New** starts from an empty document and does not select it for the current session. Saving a bundled or imported document creates a user override with the same ID while leaving the read-only file unchanged. Delete is available only for user documents and uses an inline two-step confirmation. Deleting a user override reveals the bundled or imported version again; deleting a user-only document follows the existing missing-selection fallback. When an external edit causes a save or delete conflict, the editor keeps its content and offers a reload.
 - Supported on `standard`, `ptc`, and `cordis`. `minimal` (`complete: true` standalone prompt) and `chat` are unsupported; the pane explains why and disables the controls.
 - Slash commands: `/coreutils-persona on [id]`, `/coreutils-persona off`, and `/coreutils-persona select <id>`.
+- While enabled, an explicitly selected file that disappears falls back to the currently effective `default` document and keeps the original ID. Restoring the file resumes the explicit selection. If no `default` document is available, the override is released and the preset's original persona applies; no replacement text is invented.
 
 ### Configuration and file format
 
-The root component row is `meteo-persona`, with its configuration and implementation in `components/persona/`. `personaDir` appends an external directory of persona `.md` files and supports `~/`; files in a later directory override built-in files with the same `id`.
+The root component row is `meteo-persona`, with its configuration and implementation in `components/persona/`. The writable user persona library is fixed under the DSH home at `data/dsh-meteo-plugin-kit/personas/`, which defaults to `~/.dsh/data/dsh-meteo-plugin-kit/personas/` and follows the configured `DSH_HOME`. Plugin activation creates the directory. Each preset is one `<id>.md` file; there is no extra index or database.
+
+The optional `personaDir` setting still imports an external directory of persona documents and supports `~/`. Imported and bundled directories are read-only sources. Saving through the plugin writes only to the canonical user library and never changes imported or bundled files. For the same ID, precedence is bundled, then imported, then user. Removing a user override therefore reveals a matching imported or bundled document again.
+
+User library files must declare the format version and an explicit ID that matches the filename:
 
 ```markdown
 ---
-id: default
-name: Example persona (placeholder)
-description: Placeholder file that replaces the persona prefix while the switch is on
+schema_version: 1
+id: example
+name: "Example persona"
+description: "Optional single-line description"
 ---
 You are an assistant using a persona prompt mounted from an external file.
 This Markdown body is injected verbatim while the session persona switch is on; {{...}} variables are not interpolated.
 ```
 
-Frontmatter accepts flat `key: value` scalars only. `id` must match `[a-z0-9-]+`, `name` must be non-empty, and omitting `id` uses the filename stem. The body must be non-empty after trimming. Directories are watched with `fs.watch` and reload into an atomic in-memory snapshot after a debounce. A malformed file logs a warning and is skipped without affecting other files. While enabled, deleting or emptying the selected file releases the override and restores the preset's original persona prefix; restoring the file reapplies it.
+Frontmatter accepts flat `key: value` fields only. `id` must match `[a-z0-9-]+`, `name` must be non-empty, and name and description are single-line text. The body must be non-empty after trimming. User library files accept only `schema_version: 1` and known fields, and the ID must match the `<id>.md` filename. Files with an unsupported version, invalid structure, or a mismatched filename are skipped with a warning naming the path and are never rewritten automatically. Bundled and imported authoring files may omit `schema_version` and `id`, with the filename stem used as the fallback ID, but existing user library files also require the explicit version. Directories are watched with `fs.watch` and reload into an atomic in-memory snapshot after a debounce; one invalid file does not affect the others.
 
-### Internal data flow
+### Document operations
 
-- The Host plugin depends only on DSH's `sessionProjections`, `commands`, `systemPrompt`, and `agents` services. It references neither Bash nor PTC.
-- The patch overrides no preset `persona` row and inserts no persona sub-row into presets. The component registers a `deployment:persona-prefix` section on `agent.ctx` (Agent scope, nearer than preset scope) only while the switch is on, the preset is supported, and the selected file exists. Disabling, losing the file, or selecting an unsupported preset releases that registration so the preset's own `persona.prefix` applies, without hardcoded fallback text or `complete`.
+The Host operation boundary provides `readDocument(id)`, `saveDocument(draft, expectedRevision)`, and `deleteDocument(id, expectedRevision)` without depending on a view component.
+
+- `readDocument(id)` returns the currently effective `{ id, name, description, body, origin, revision }`. `origin` is `bundled`, `imported`, or `user`. Only user library documents have a content revision; bundled and imported documents return `revision: null`.
+- `saveDocument(draft, expectedRevision)` writes only to the user library. `expectedRevision: null` creates a document and returns a conflict if the target `<id>.md` already exists, even when that file is currently invalid. Creating with a new ID copies bundled or imported content; creating with an ID that exists only in a read-only source produces a user override.
+- Updating requires the current content revision of the user file. If an external editor already changed the file, the file disappeared, or the target is not a valid user document, the operation returns a conflict instead of overwriting user content. Saving validates the complete draft, writes a temporary file in the same directory, atomically replaces the target, and refreshes the catalog before resolving with the new revision. A failure leaves the catalog unchanged. Saving never changes a session switch or selection.
+- `deleteDocument(id, expectedRevision)` deletes only a user library file and requires its current content revision. Deletion shares the serialized write queue with saving. A missing target, changed content, or invalid user document returns a conflict; a confirmed deletion refreshes the catalog immediately. Bundled and imported files are never deleted, and session selection is unchanged.
+- Errors identify invalid drafts, missing documents, and conflicts. Persona bodies never enter slash commands or session events.
+
+### Local editing interface
+
+The pane calls these operations through the exact path `POST /meteo-persona/api/document` with a JSON body, action `read`, `save`, or `delete`, and a 1 MiB request-body limit. `read` carries an ID; `save` carries a draft and expected revision; `delete` carries an ID and the user-file revision. Success returns `{ ok: true, result }`; failure returns `{ ok: false, error: { code, message } }` with status codes distinguishing invalid requests, missing documents, and revision conflicts.
+
+The route is registered only in Host compositions with `webServer` and is disposed with the plugin. Compositions without a web server still provide session persona selection and injection. The route explicitly requires authenticated access, while DSH WebServer/Connection owns authentication and same-origin, cross-site source checks. The Client resolves a relative URL from the page base for reverse-proxy prefixes and desktop same-origin forwarding. There is no separate token, CORS allowance, or generic file-path parameter.
+
+### Data flow and state
+
+- The Host plugin's core dependencies are DSH's `sessionProjections`, `commands`, `systemPrompt`, and `agents` services. It optionally uses `webServer` for the local editing route and references neither Bash nor PTC.
+- The patch overrides no preset `persona` row and inserts no persona sub-row into presets. The component registers a `deployment:persona-prefix` section on `agent.ctx` (Agent scope, nearer than preset scope) only while the switch is on, the preset is supported, and library resolution yields a document. Disabling, having no resolved document, or selecting an unsupported preset releases that registration so the preset's own `persona.prefix` applies, without hardcoded fallback text or `complete`. Runtime injection, the projection, and document operations all share the same catalog resolution rule.
 - Switch actions execute `/coreutils-persona` through the built-in remote command entry, writing standard `command/run` and `command/done` session events. No custom event types are added.
-- The `coreutilsPersona` session projection uses a pure reducer for `{ preset, enabled, personaId, pending }`. It starts enabled with `default`, applies arguments only when the paired command succeeds, and folds `agent-preset/selected` to track the current preset. `stateVersion` is `3`; restart, resume, and fork can rebuild state deterministically from the session log. Zod schemas validate state and the wire view.
-- The projection publishes `{ preset, supported, enabled, personaId, personas }` through `wire.view`. The Client reads `useProjection('coreutilsPersona')`, keeps no optimistic local state, and reports failures through the menu host's `reportFailure`.
+- The `coreutilsPersona` session projection uses a pure reducer for `{ preset, enabled, selectedPersonaId, pending }`. It starts enabled with `selectedPersonaId: null`, meaning it follows the library's default choice. It applies arguments only when the paired command succeeds and folds `agent-preset/selected` to track the current preset. `stateVersion` is `4`; restart, resume, and fork rebuild state from the session log. Old projection checkpoints are discarded and replayed, with no session-file migration. Zod schemas validate state and the wire view.
+- The projection publishes `{ preset, supported, enabled, selectedPersonaId, effectivePersonaId, missingPersonaId, personas }` through `wire.view`. Each persona item includes its `origin`; document bodies never enter the projection. The Client reads `useProjection('coreutilsPersona')`, keeps no optimistic local state, and reports failures through the menu host's `reportFailure`.
 - The Host listens to `agent/created`, `agent/disposed`, `session/event`, and catalog snapshot changes to reconcile overrides for live Agents. Unloading or disabling the plugin releases all overrides and closes directory watchers.
 
 ## Installation
@@ -199,7 +224,7 @@ Expect `DSH_COREUTILS_BASH=1`, an `ls` resolved inside the Coreutils directory, 
 
 ## Names and stable protocols
 
-The package name, public subpaths, owned patch row IDs, and Client module ID keep using `dsh-meteo-plugin-kit` or `meteo-*`; interface titles and descriptions come from `locale/*.json` in the package root and component directories. Version `2.0.0` introduces the new module entries and keeps no aliases for the old package name or old subpaths.
+The package name, public subpaths, owned patch row IDs, and Client module ID keep using `dsh-meteo-plugin-kit` or `meteo-*`; interface titles and descriptions come from `locale/*.json` in the package root and component directories. Version `2.0.1` uses the new module entries and keeps no aliases for the old package name or old subpaths.
 
 The following names describe runtime behavior or protocols already recorded in session logs and do not change with the plugin name:
 

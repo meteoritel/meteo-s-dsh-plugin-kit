@@ -12,7 +12,7 @@ const pkg = JSON.parse(read('package.json'))
 
 test('manifest keeps one package with explicit component entries', () => {
   assert.equal(pkg.name, 'dsh-meteo-plugin-kit')
-  assert.equal(pkg.version, '2.0.0')
+  assert.equal(pkg.version, '2.0.1')
   assert.equal(pkg.type, 'module')
   assert.equal(pkg.main, './components/persona/anchor.js')
   assert.deepEqual(pkg.exports, {
@@ -94,7 +94,12 @@ test('client bundle uses the package id and persona projection contract', () => 
   assert.match(client, /id: 'dsh-meteo-plugin-kit'/)
   assert.match(client, /useProjection\('coreutilsPersona'\)/)
   assert.match(client, /\/coreutils-persona off/)
-  assert.match(client, /\/coreutils-persona on /)
+  assert.match(client, /\/coreutils-persona on'\)/)
+  assert.match(client, /effectivePersonaId/)
+  assert.match(client, /name: 'shell\.overlay'/)
+  assert.match(client, /id: 'coreutils-persona-editor'/)
+  assert.match(client, /confirmDiscard/)
+  assert.match(client, /role: 'dialog'/)
   assert.match(client, /\/coreutils-persona select /)
   assert.match(client, /PANE_KEY = 'coreutils-persona'/)
   assert.match(client, /LOCALE_NS = 'coreutils-persona'/)

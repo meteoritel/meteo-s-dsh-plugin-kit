@@ -1,12 +1,11 @@
 import { z } from 'zod'
-import { PERSONA_ID_PATTERN, isValidPersonaId } from './catalog.js'
+import { PERSONA_ID_PATTERN, isValidPersonaId } from './document.js'
 
 export const PROJECTION_KEY = 'coreutilsPersona'
 export const COMMAND_NAME = 'coreutils-persona'
 export const PERSONA_SECTION_NAME = 'deployment:persona-prefix'
 export const SUPPORTED_PRESETS = Object.freeze(['standard', 'ptc', 'cordis'])
-export const DEFAULT_PERSONA_ID = 'default'
-export const STATE_VERSION = 3
+export const STATE_VERSION = 4
 
 export function parsePersonaCommandArgs(rawInput) {
   const trimmed = (rawInput || '').trim()
@@ -34,7 +33,7 @@ export function initPersonaState(header) {
   return {
     preset: header && typeof header.agentPreset === 'string' ? header.agentPreset : null,
     enabled: true,
-    personaId: DEFAULT_PERSONA_ID,
+    selectedPersonaId: null,
     pending: {},
   }
 }
@@ -74,12 +73,17 @@ export function applyPersonaState(state, event) {
     }
 
     if (parsed.action === 'on') {
-      return { ...state, enabled: true, personaId: parsed.personaId ?? state.personaId, pending: nextPending }
+      return {
+        ...state,
+        enabled: true,
+        selectedPersonaId: parsed.personaId ?? state.selectedPersonaId,
+        pending: nextPending,
+      }
     }
     if (parsed.action === 'off') {
       return { ...state, enabled: false, pending: nextPending }
     }
-    return { ...state, personaId: parsed.personaId, pending: nextPending }
+    return { ...state, selectedPersonaId: parsed.personaId, pending: nextPending }
   }
 
   return state
@@ -88,23 +92,28 @@ export function applyPersonaState(state, event) {
 export const stateSchema = z.object({
   preset: z.string().nullable(),
   enabled: z.boolean(),
-  personaId: z.string().regex(PERSONA_ID_PATTERN),
+  selectedPersonaId: z.string().regex(PERSONA_ID_PATTERN).nullable(),
   pending: z.record(z.string().min(1), z.string()),
 })
+
+const sourceSchema = z.enum(['bundled', 'imported', 'user'])
 
 export const viewSchema = z.object({
   preset: z.string().nullable(),
   supported: z.boolean(),
   enabled: z.boolean(),
-  personaId: z.string(),
+  selectedPersonaId: z.string().nullable(),
+  effectivePersonaId: z.string().nullable(),
+  missingPersonaId: z.string().nullable(),
   personas: z.array(z.object({
     id: z.string(),
     name: z.string(),
     description: z.string(),
+    origin: sourceSchema,
   })),
 })
 
-export function createPersonaProjection(getCatalogSnapshot) {
+export function createPersonaProjection({ getCatalogSnapshot, resolvePersona }) {
   let cachedKey = null
   let cachedView = null
 
@@ -119,14 +128,25 @@ export function createPersonaProjection(getCatalogSnapshot) {
       summary: false,
       view(state) {
         const catalogSnapshot = getCatalogSnapshot()
-        const key = `${state.preset ?? ''}|${state.enabled}|${state.personaId}|${catalogSnapshot.revision}`
+        const resolution = resolvePersona(state.selectedPersonaId)
+        const effectivePersonaId = resolution.doc === undefined ? null : resolution.doc.id
+        const key = [
+          state.preset ?? '',
+          state.enabled,
+          state.selectedPersonaId ?? '',
+          effectivePersonaId ?? '',
+          resolution.missingPersonaId ?? '',
+          catalogSnapshot.revision,
+        ].join('|')
         if (key === cachedKey && cachedView !== null) return cachedView
         cachedKey = key
         cachedView = {
           preset: state.preset,
           supported: SUPPORTED_PRESETS.includes(state.preset),
           enabled: state.enabled,
-          personaId: state.personaId,
+          selectedPersonaId: state.selectedPersonaId,
+          effectivePersonaId,
+          missingPersonaId: resolution.missingPersonaId,
           personas: catalogSnapshot.items,
         }
         return cachedView

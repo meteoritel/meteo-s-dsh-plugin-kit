@@ -2,7 +2,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PersonaCatalog } from './catalog.js'
+import { createPersonaHttpHandler, PERSONA_API_PATH } from './http.js'
+import { PersonaOperations } from './operations.js'
+import { resolveUserPersonaDir } from './paths.js'
 import { createPersonaOverrideController } from './runtime.js'
+import { UserPersonaStore } from './store.js'
 import {
   COMMAND_NAME,
   createPersonaProjection,
@@ -23,18 +27,34 @@ function resolveUserDir(rawDir) {
 }
 
 export async function apply(ctx, config = {}) {
-  const userDir = resolveUserDir(config.personaDir)
-  const dirs = [fileURLToPath(new URL('./personas/', import.meta.url))]
-  if (userDir) dirs.push(userDir)
+  const importedDir = resolveUserDir(config.personaDir)
+  const userDir = resolveUserPersonaDir()
+  const store = new UserPersonaStore({ dir: userDir })
+  store.ensureDir()
+  const logger = ctx.logger('meteo-persona')
 
-  const catalog = new PersonaCatalog({ dirs, logger: ctx.logger('meteo-persona') })
+  const sources = [{
+    origin: 'bundled',
+    dir: fileURLToPath(new URL('./personas/', import.meta.url)),
+    format: 'author',
+  }]
+  if (importedDir) {
+    sources.push({ origin: 'imported', dir: importedDir, format: 'author' })
+  }
+  sources.push({ origin: 'user', dir: userDir, format: 'user' })
+
+  const catalog = new PersonaCatalog({ sources, logger })
   catalog.load()
+  const operations = new PersonaOperations({ store, catalog })
   ctx.effect(() => {
     catalog.start()
     return () => catalog.close()
   })
 
-  const projectionHandle = await ctx.sessionProjections.register(createPersonaProjection(() => catalog.getSnapshot()))
+  const projectionHandle = await ctx.sessionProjections.register(createPersonaProjection({
+    getCatalogSnapshot: () => catalog.getSnapshot(),
+    resolvePersona: (selectedPersonaId) => catalog.resolve(selectedPersonaId),
+  }))
   ctx.effect(() => () => projectionHandle.dispose())
 
   ctx.commands.register({
@@ -58,7 +78,7 @@ export async function apply(ctx, config = {}) {
   const overrides = createPersonaOverrideController({
     systemPrompt: ctx.systemPrompt,
     readState: (session) => projectionHandle.stateOf(session),
-    getPersona: (id) => catalog.get(id),
+    resolvePersona: (selectedPersonaId) => catalog.resolve(selectedPersonaId),
   })
 
   const syncVisibleAgents = () => {
@@ -77,6 +97,16 @@ export async function apply(ctx, config = {}) {
     if (event.type !== 'command/done' && event.type !== 'agent-preset/selected') return
     const agent = ctx.agents.get(session.id)
     if (agent !== undefined) overrides.sync(agent)
+  })
+
+  ctx.inject(['webServer'], (webCtx) => {
+    const handler = createPersonaHttpHandler({ operations, logger })
+    webCtx.effect(() => webCtx.webServer.register({
+      kind: 'exact',
+      path: PERSONA_API_PATH,
+      auth: 'required',
+      handler,
+    }))
   })
 
   syncVisibleAgents()

@@ -1,11 +1,13 @@
 import { PERSONA_SECTION_NAME, SUPPORTED_PRESETS } from './state.js'
 
-export function createPersonaOverrideController({ systemPrompt, readState, getPersona }) {
+export function createPersonaOverrideController({ systemPrompt, readState, resolvePersona }) {
   const overrides = new Map()
 
   function isActive(agent) {
     const state = readState(agent.session)
-    return SUPPORTED_PRESETS.includes(state.preset) && state.enabled && getPersona(state.personaId) !== undefined
+    return SUPPORTED_PRESETS.includes(state.preset)
+      && state.enabled
+      && resolvePersona(state.selectedPersonaId).doc !== undefined
   }
 
   function remove(agent) {
@@ -28,7 +30,7 @@ export function createPersonaOverrideController({ systemPrompt, readState, getPe
       interpolate: false,
       text: () => {
         const state = readState(agent.session)
-        const doc = getPersona(state.personaId)
+        const doc = resolvePersona(state.selectedPersonaId).doc
         return doc === undefined ? '' : doc.body
       },
     })
