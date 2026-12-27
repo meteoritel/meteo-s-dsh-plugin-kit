@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { accessSync, constants, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { bashCommandArgv, prependRuntimePath, resolveCoreutilsRuntime } from '../resolve.js'
+import { bashCommandArgv, prependRuntimePath, resolveCoreutilsRuntime } from '../../components/bash/resolve.js'
 
 const runtime = resolveCoreutilsRuntime()
 assert.match(runtime.bashPath, /bash\.exe$/i)

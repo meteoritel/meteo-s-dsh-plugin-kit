@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalizeJsonSchema } from '../schema.js'
+import { normalizeJsonSchema } from '../../components/ptc/schema.js'
 
 const SUBSET_KEYS = new Set([
   'type', 'oneOf', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'const',

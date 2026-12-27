@@ -3,7 +3,7 @@ import { SandboxUnavailableError, classifyRunnerFailure, isRunnerSpawnFailure, m
 import { SandboxBashExecutor } from '@deepseek-ai/dsh-bash-sandbox'
 import { bashCommandArgv, environmentPath, resolveCoreutilsRuntime, runtimeEnvironment } from './resolve.js'
 
-export const name = 'coreutils-bash'
+export const name = 'meteo-bash'
 export const inject = ['subprocess', 'sandbox', 'sandboxPolicy']
 
 export const Config = z.object({

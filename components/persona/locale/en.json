@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Persona prompts",
+    "description": "Turns persona prompts on or off per session and switches between Markdown persona files."
+  }
+}

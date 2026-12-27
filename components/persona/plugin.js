@@ -1,15 +1,15 @@
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { PersonaCatalog } from './persona-catalog.js'
-import { createPersonaOverrideController } from './persona-runtime.js'
+import { PersonaCatalog } from './catalog.js'
+import { createPersonaOverrideController } from './runtime.js'
 import {
   COMMAND_NAME,
   createPersonaProjection,
   parsePersonaCommandArgs,
-} from './persona-state.js'
+} from './state.js'
 
-export const name = 'coreutils-persona'
+export const name = 'meteo-persona'
 export const inject = ['sessionProjections', 'commands', 'systemPrompt', 'agents']
 
 function resolveUserDir(rawDir) {
@@ -27,7 +27,7 @@ export async function apply(ctx, config = {}) {
   const dirs = [fileURLToPath(new URL('./personas/', import.meta.url))]
   if (userDir) dirs.push(userDir)
 
-  const catalog = new PersonaCatalog({ dirs, logger: ctx.logger('coreutils-persona') })
+  const catalog = new PersonaCatalog({ dirs, logger: ctx.logger('meteo-persona') })
   catalog.load()
   ctx.effect(() => {
     catalog.start()

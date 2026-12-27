@@ -1,16 +1,16 @@
 {
-  "name": "dsh-coreutils-bash",
-  "version": "1.3.0",
+  "name": "dsh-meteo-plugin-kit",
+  "version": "2.0.0",
   "private": false,
-  "description": "Native Bash execution on Windows backed by Microsoft Coreutils while retaining native PowerShell",
+  "description": "Adds a Coreutils Bash terminal, PTC tool-parameter fixes and session persona prompts to DeepSeek Harness.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fqscfqj/dsh-coreutils-bash.git"
+    "url": "git+https://github.com/fqscfqj/dsh-meteo-plugin-kit.git"
   },
-  "homepage": "https://github.com/fqscfqj/dsh-coreutils-bash#readme",
+  "homepage": "https://github.com/fqscfqj/dsh-meteo-plugin-kit#readme",
   "bugs": {
-    "url": "https://github.com/fqscfqj/dsh-coreutils-bash/issues"
+    "url": "https://github.com/fqscfqj/dsh-meteo-plugin-kit/issues"
   },
   "keywords": [
     "deepseek-harness",
@@ -20,50 +20,50 @@
     "windows",
     "shell",
     "powershell",
-    "pwsh"
+    "pwsh",
+    "ptc",
+    "persona"
   ],
   "type": "module",
-  "main": "./persona.js",
+  "main": "./components/persona/anchor.js",
   "icon": "./icon.svg",
   "exports": {
-    ".": "./persona.js",
-    "./executor": "./executor.js",
-    "./terminal": "./terminal.js",
-    "./resolve": "./resolve.js",
-    "./schema": "./schema.js",
-    "./tool-schema-guard": "./tool-schema-guard.js",
-    "./persona": "./persona.js",
-    "./client": "./client.js",
-    "./personas/*.md": "./personas/*.md",
+    ".": "./components/persona/anchor.js",
+    "./persona": "./components/persona/index.js",
+    "./client": "./components/persona/client.js",
+    "./ptc": "./components/ptc/index.js",
+    "./ptc/search": "./components/ptc/search.js",
+    "./bash/executor": "./components/bash/executor.js",
+    "./bash/terminal": "./components/bash/terminal.js",
+    "./personas/*.md": "./components/persona/personas/*.md",
     "./locale/*.json": "./locale/*.json",
+    "./ptc/locale/*.json": "./components/ptc/locale/*.json",
+    "./ptc/search/locale/*.json": "./components/ptc/locale/*.json",
+    "./persona/locale/*.json": "./components/persona/locale/*.json",
+    "./bash/executor/locale/*.json": "./components/bash/locale/*.json",
+    "./bash/terminal/locale/*.json": "./components/bash/locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "files": [
-    "executor.js",
-    "terminal.js",
-    "resolve.js",
-    "schema.js",
-    "tool-schema-guard.js",
-    "persona.js",
-    "persona-plugin.js",
-    "persona-runtime.js",
-    "persona-catalog.js",
-    "persona-state.js",
-    "client.js",
-    "personas/*.md",
+    "components/bash/*.js",
+    "components/bash/locale/*.json",
+    "components/ptc/*.js",
+    "components/ptc/locale/*.json",
+    "components/persona/*.js",
+    "components/persona/locale/*.json",
+    "components/persona/personas/*.md",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
     "README.md",
     "README.en.md",
-    "LICENSE",
-    "scripts/*.mjs"
+    "LICENSE"
   ],
   "scripts": {
-    "test": "node --test scripts/test-unit.mjs scripts/test-schema.mjs scripts/test-persona.mjs scripts/test-bundle.mjs && node scripts/parse-patch.mjs",
-    "test:runtime": "node scripts/test-resolve.mjs",
-    "test:pwsh": "node scripts/test-pwsh.mjs"
+    "test": "node --test tests/bash/unit.test.mjs tests/ptc/schema.test.mjs tests/ptc/grep.test.mjs tests/persona/persona.test.mjs tests/assembly/bundle.test.mjs && node tests/assembly/patch.test.mjs",
+    "test:runtime": "node tests/bash/runtime-smoke.mjs",
+    "test:pwsh": "node tests/bash/pwsh-smoke.mjs"
   },
   "engines": {
     "dsh": "^0.4.0-alpha.1"
@@ -76,6 +76,7 @@
     "@deepseek-ai/dsh-bash-local": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-bash-sandbox": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-pwsh-sandbox": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-tool-fs-search": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-tool-pwsh": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-tool-pwsh-persistent": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-sandbox": "^0.4.0-alpha.1",

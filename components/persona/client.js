@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-coreutils-bash',
+  id: 'dsh-meteo-plugin-kit',
   factory(require) {
     const React = require('react')
     const h = React.createElement

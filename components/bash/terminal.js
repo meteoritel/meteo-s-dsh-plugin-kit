@@ -2,7 +2,7 @@ import z from '@deepseek-ai/schemastery'
 import { BashTerminalBackend } from '@deepseek-ai/dsh-terminal-bash'
 import { resolveCoreutilsRuntime, runtimeEnvironment, terminalShellArgs } from './resolve.js'
 
-export const name = 'coreutils-terminal'
+export const name = 'meteo-bash-terminal'
 export const inject = ['terminals', 'sandboxPolicy', 'subprocess', 'workingDirectory']
 
 export const Config = z.object({

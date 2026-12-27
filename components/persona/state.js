@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { PERSONA_ID_PATTERN, isValidPersonaId } from './persona-catalog.js'
+import { PERSONA_ID_PATTERN, isValidPersonaId } from './catalog.js'
 
 export const PROJECTION_KEY = 'coreutilsPersona'
 export const COMMAND_NAME = 'coreutils-persona'

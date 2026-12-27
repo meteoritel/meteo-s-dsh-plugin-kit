@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { resolveCoreutilsRuntime, runtimeEnvironment } from '../resolve.js'
+import { resolveCoreutilsRuntime, runtimeEnvironment } from '../components/bash/resolve.js'
 
 const runtime = resolveCoreutilsRuntime({
   bashPath: process.env.DSH_BASH_PATH,

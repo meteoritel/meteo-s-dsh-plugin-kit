@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "PTC 工具修复",
+    "description": "修复不兼容的工具参数格式，并让 PTC 的 grep 支持字面量搜索。"
+  }
+}

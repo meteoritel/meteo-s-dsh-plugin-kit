@@ -1,20 +1,28 @@
+# Component mounts owned by this bundle:
+# - PTC: the root schema guard and the ptc preset's file search adapter.
+# - Persona: the root meteo-persona Host plugin plus the bare-package Client anchor.
+# - Bash: the optional persistent terminal backend and the preset-local Shell rows below.
+#
 # Keep root pwsh-sandbox available for permission-presets. Preset-local shell isolation
-# groups provide Coreutils Bash and native PowerShell side by side; non-shell preset
-# rows mirror the shipped DSH 0.4.0 preset declarations.
+# groups provide Coreutils Bash and native PowerShell side by side.
 - id: pwsh-sandbox
   name: '@deepseek-ai/dsh-pwsh-sandbox'
   disabled: false
 
 - insert:
-    - id: coreutils-tool-schema-guard
-      name: dsh-coreutils-bash/tool-schema-guard
-    - id: coreutils-persona
-      name: 'dsh-coreutils-bash'
+    - id: meteo-ptc-schema
+      name: dsh-meteo-plugin-kit/ptc
+    - id: meteo-persona
+      name: dsh-meteo-plugin-kit/persona
+    - id: meteo-persona-client-anchor
+      name: 'dsh-meteo-plugin-kit'
+      group: true
+      config: []
 
 - id: optional-persistent-terminals
   insert:
-    - id: coreutils-terminal-global
-      name: dsh-coreutils-bash/terminal
+    - id: meteo-bash-terminal-global
+      name: dsh-meteo-plugin-kit/bash/terminal
       config:
         backendType: coreutils-bash
         shellDialect: bash
@@ -58,14 +66,14 @@
               graceMs: 3000
           - id: preset-tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
-      - id: coreutils-bash-shell
+      - id: meteo-bash-shell
         name: cordis:group
         group: true
         isolate:
           shell: true
         config:
-          - id: coreutils-bash-sandbox
-            name: dsh-coreutils-bash/executor
+          - id: meteo-bash-executor
+            name: dsh-meteo-plugin-kit/bash/executor
             config:
               cwd: !!js "process.cwd()"
               timeoutMs: 120000
@@ -212,14 +220,14 @@
               graceMs: 3000
           - id: preset-tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
-      - id: coreutils-bash-shell
+      - id: meteo-bash-shell
         name: cordis:group
         group: true
         isolate:
           shell: true
         config:
-          - id: coreutils-bash-sandbox
-            name: dsh-coreutils-bash/executor
+          - id: meteo-bash-executor
+            name: dsh-meteo-plugin-kit/bash/executor
             config:
               cwd: !!js "process.cwd()"
               timeoutMs: 120000
@@ -232,7 +240,7 @@
       - id: tool-fs
         name: '@deepseek-ai/dsh-tool-fs'
       - id: tool-fs-search
-        name: '@deepseek-ai/dsh-tool-fs-search'
+        name: dsh-meteo-plugin-kit/ptc/search
         config:
           sampleOverCapGlobResults: false
       - id: tool-jobs
@@ -354,8 +362,8 @@
         config:
           - id: pty
             name: '@deepseek-ai/dsh-terminal'
-          - id: coreutils-terminal
-            name: dsh-coreutils-bash/terminal
+          - id: meteo-bash-terminal
+            name: dsh-meteo-plugin-kit/bash/terminal
             config:
               backendType: coreutils-bash
               shellDialect: bash
@@ -431,14 +439,14 @@
               graceMs: 3000
           - id: preset-tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
-      - id: coreutils-bash-shell
+      - id: meteo-bash-shell
         name: cordis:group
         group: true
         isolate:
           shell: true
         config:
-          - id: coreutils-bash-sandbox
-            name: dsh-coreutils-bash/executor
+          - id: meteo-bash-executor
+            name: dsh-meteo-plugin-kit/bash/executor
             config:
               cwd: !!js "process.cwd()"
               timeoutMs: 120000

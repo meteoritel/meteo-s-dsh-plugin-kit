@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { environmentPath, prependRuntimePath, runtimeEnvironment, terminalShellArgs } from '../resolve.js'
+import { environmentPath, prependRuntimePath, runtimeEnvironment, terminalShellArgs } from '../../components/bash/resolve.js'
 
 test('environmentPath accepts Windows Path casing', () => {
   assert.equal(environmentPath({ Path: 'C:\\Windows\\System32', other: 'value' }), 'C:\\Windows\\System32')

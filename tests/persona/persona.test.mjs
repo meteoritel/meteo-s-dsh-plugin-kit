@@ -4,9 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
-import { PersonaCatalog, parsePersonaMarkdown } from '../persona-catalog.js'
-import { apply } from '../persona-plugin.js'
-import { createPersonaOverrideController } from '../persona-runtime.js'
+import { PersonaCatalog, parsePersonaMarkdown } from '../../components/persona/catalog.js'
+import { apply } from '../../components/persona/plugin.js'
+import { createPersonaOverrideController } from '../../components/persona/runtime.js'
 import {
   COMMAND_NAME,
   DEFAULT_PERSONA_ID,
@@ -19,7 +19,7 @@ import {
   parsePersonaCommandArgs,
   stateSchema,
   viewSchema,
-} from '../persona-state.js'
+} from '../../components/persona/state.js'
 
 function makeTempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coreutils-persona-test-'))

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Coreutils Bash terminal",
+    "description": "Runs Bash with Microsoft Coreutils on Windows while keeping native PowerShell available."
+  }
+}

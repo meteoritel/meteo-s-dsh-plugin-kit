@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Coreutils Bash",
-    "description": "Use native Bash on Windows with Microsoft Coreutils alongside native PowerShell, with per-session persona prompt replacement from external Markdown files."
+    "title": "meteo的插件库",
+    "description": "A DSH plugin library that adds a Coreutils Bash terminal, PTC tool-parameter fixes and session persona prompts."
   }
 }

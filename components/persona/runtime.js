@@ -1,4 +1,4 @@
-import { PERSONA_SECTION_NAME, SUPPORTED_PRESETS } from './persona-state.js'
+import { PERSONA_SECTION_NAME, SUPPORTED_PRESETS } from './state.js'
 
 export function createPersonaOverrideController({ systemPrompt, readState, getPersona }) {
   const overrides = new Map()

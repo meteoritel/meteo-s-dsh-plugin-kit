@@ -7,7 +7,7 @@
 import { JsonSchemaError, ToolRegistryUnavailableError, assertSupportedJsonSchema } from '@deepseek-ai/dsh-tools'
 import { normalizeJsonSchema } from './schema.js'
 
-export const name = 'coreutils-tool-schema-guard'
+export const name = 'meteo-ptc-schema'
 export const inject = ['tools']
 
 function replaceParameters(definition) {
@@ -32,7 +32,7 @@ function normalizeDefinition(definition) {
 }
 
 export function apply(ctx) {
-  const logger = ctx.logger('coreutils-tool-schema-guard')
+  const logger = ctx.logger('meteo-ptc-schema')
   const sweep = () => {
     let definitions
     try {

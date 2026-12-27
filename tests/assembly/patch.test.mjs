@@ -1,15 +1,16 @@
 import fs from 'node:fs'
 
-const file = process.argv[2] ?? new URL('../cordis.patch.yml', import.meta.url)
+const file = process.argv[2] ?? new URL('../../cordis.patch.yml', import.meta.url)
 const text = fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n')
 const norm = text.replace(/"/g, "'")
 
 const requiredIds = [
   'pwsh-sandbox',
-  'coreutils-bash-sandbox',
-  'coreutils-terminal-global',
-  'coreutils-tool-schema-guard',
-  'coreutils-persona',
+  'meteo-bash-executor',
+  'meteo-bash-terminal-global',
+  'meteo-ptc-schema',
+  'meteo-persona',
+  'meteo-persona-client-anchor',
   'preset-standard',
   'preset-ptc',
   'preset-minimal',
@@ -55,30 +56,46 @@ assert(/^- id: pwsh-sandbox\n\s+name: '@deepseek-ai\/dsh-pwsh-sandbox'\n\s+disab
 
 const missing = requiredIds.filter((id) => !new RegExp(`^\\s*- id: ${id}\\s*$`, 'm').test(norm))
 assert(missing.length === 0, `missing patch entries: ${missing.join(', ')}`)
+for (const retired of ['coreutils-tool-schema-guard', 'coreutils-persona', 'coreutils-terminal-global', 'coreutils-terminal', 'coreutils-bash-sandbox', 'coreutils-bash-shell']) {
+  assert(leafBlocks(retired).length === 0, `retired component row still present: ${retired}`)
+}
 assert(count(/section: &plan-mode-instructions\b/g) === 1, 'patch must define one plan-mode anchor')
 assert(count(/section: \*plan-mode-instructions/g) === 2, 'patch must reuse plan-mode anchor twice')
 
 expectLeafCount('tool-plugin-manager', 3).forEach((block) => assert(block.includes('profileContext'), 'profile plugin-manager tools must be gated by profileContext'))
-expectLeafCount('coreutils-tool-schema-guard', 1).forEach((block) => assert(/name:\s*['"]?dsh-coreutils-bash\/tool-schema-guard['"]?/.test(block), 'tool schema guard must reference its exported module'))
-expectLeafCount('coreutils-persona', 1).forEach((block) => assert(/name:\s*['"]?dsh-coreutils-bash['"]?\s*$/.test(block), 'persona component must use the bare package name as the client bundle anchor'))
-expectLeafCount('coreutils-persona-section', 0)
+expectLeafCount('meteo-ptc-schema', 1).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/ptc['"]?/.test(block), 'PTC component must reference its exported module'))
+expectLeafCount('meteo-persona', 1).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/persona['"]?\s*$/.test(block), 'persona Host component must use its own entry so its row reads component metadata'))
+expectLeafCount('meteo-persona-client-anchor', 1).forEach((block) => {
+  assert(/name:\s*['"]?dsh-meteo-plugin-kit['"]?\s*$/m.test(block), 'client anchor must use the bare package name')
+  assert(/\bgroup:\s*true\b/.test(block), 'client anchor must stay hidden from the component list')
+  assert(/\bconfig:\s*\[\]\s*$/.test(block), 'client anchor group must have an empty entry list')
+})
+expectLeafCount('meteo-persona-section', 0)
 assert(!norm.includes('persona-section'), 'persona component must not add preset-local section overrides')
-expectLeafCount('coreutils-terminal-global', 1).forEach((block) => assert(/name:\s*['"]?dsh-coreutils-bash\/terminal['"]?/.test(block), 'global terminal row must reference the plugin terminal backend'))
-expectLeafCount('coreutils-terminal', 1).forEach((block) => assert(/name:\s*['"]?dsh-coreutils-bash\/terminal['"]?/.test(block), 'minimal must mount coreutils persistent terminal backend'))
-expectLeafCount('coreutils-bash-sandbox', 3)
+expectLeafCount('meteo-bash-terminal-global', 1).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/bash\/terminal['"]?/.test(block), 'global terminal row must reference the Bash terminal backend'))
+expectLeafCount('meteo-bash-terminal', 1).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/bash\/terminal['"]?/.test(block), 'minimal must mount the Bash persistent terminal backend'))
+expectLeafCount('meteo-bash-executor', 3).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/bash\/executor['"]?/.test(block), 'preset executor rows must reference the Bash executor'))
 expectLeafCount('preset-pwsh-sandbox', 3)
 expectLeafCount('preset-tool-pwsh', 3)
 expectLeafCount('progress-updates', 3)
 expectLeafCount('tool-bash', 3).forEach((block) => assert(block.includes("'@deepseek-ai/dsh-tool-bash'"), 'tool-bash must be declared in each executable preset'))
 expectLeafCount('tool-registry-ptc', 1)
+const ptcPreset = norm.slice(norm.indexOf('- id: preset-ptc\n'), norm.indexOf('- id: preset-minimal\n'))
+const searchAdapter = 'dsh-meteo-plugin-kit/ptc/search'
+assert(count(/name: dsh-meteo-plugin-kit\/ptc\/search$/gm) === 1, 'search adapter must be mounted once')
+for (const block of expectLeafCount('tool-fs-search', 3)) {
+  const expected = ptcPreset.includes(block) ? searchAdapter : '@deepseek-ai/dsh-tool-fs-search'
+  assert(block.includes(`name: ${expected}`) || block.includes(`name: '${expected}'`), `wrong search plugin: ${block}`)
+  assert(block.includes('sampleOverCapGlobResults: false'), 'search must retain the preset glob ordering')
+}
 expectLeafCount('terminal-pwsh', 1).forEach((block) => {
   assert(block.includes('backendType: coreutils-pwsh') && block.includes('shellDialect: pwsh'), 'minimal must register one native pwsh terminal backend')
 })
 expectLeafCount('persistent-pwsh', 1).forEach((block) => assert(block.includes('backendType: coreutils-pwsh'), 'minimal must expose one persistent pwsh tool'))
 
-assert(count(/^\s+- id: coreutils-bash-shell\n\s+name: cordis:group\n\s+group: true\n\s+isolate:\n\s+shell: true/gm) === 3, 'coreutils bash executor must run in a preset-local shell isolation group')
+assert(count(/^\s+- id: meteo-bash-shell\n\s+name: cordis:group\n\s+group: true\n\s+isolate:\n\s+shell: true/gm) === 3, 'Bash executor must run in a preset-local shell isolation group')
 assert(count(/^\s+- id: pwsh-shell\n\s+name: cordis:group\n\s+group: true\n\s+isolate:\n\s+shell: true/gm) === 3, 'pwsh executor must run in a separate preset-local shell isolation group')
-assert(!/^- insert:\n\s+- id: coreutils-bash-sandbox/m.test(norm), 'coreutils bash executor must not be inserted in the root scope')
+assert(!/^- insert:\n\s+- id: meteo-bash-executor/m.test(norm), 'Bash executor must not be inserted in the root scope')
 assert(!/^\s+workflowEngine\s*:/m.test(norm), 'preset overrides must not declare removed workflowEngine isolation')
 assert(leafBlocks('delegation').length === 0, 'preset overrides must keep subagent rows top-level without the retired delegation group')
 for (const pkg of removedPackages) {

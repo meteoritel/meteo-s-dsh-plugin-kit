@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Coreutils Bash",
-    "description": "在 Windows 上使用由 Microsoft Coreutils 支持的原生 Bash 并保留原生 PowerShell；支持按会话开关从外部 Markdown 文件注入人格提示词。"
+    "title": "meteo的插件库",
+    "description": "为 DSH 增加 Coreutils Bash 终端、PTC 工具参数修复与会话人格提示词。"
   }
 }
