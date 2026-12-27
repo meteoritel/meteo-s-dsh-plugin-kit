@@ -12,6 +12,7 @@ const draftSchema = z.object({
 }).strict()
 
 const requestSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('list') }).strict(),
   z.object({ action: z.literal('read'), id: z.string() }).strict(),
   z.object({
     action: z.literal('save'),
@@ -86,6 +87,7 @@ function statusForOperationError(error) {
 }
 
 async function dispatch(operations, request) {
+  if (request.action === 'list') return operations.listPersonas()
   if (request.action === 'read') return operations.readDocument(request.id)
   if (request.action === 'save') return operations.saveDocument(request.draft, request.expectedRevision)
   return operations.deleteDocument(request.id, request.expectedRevision)

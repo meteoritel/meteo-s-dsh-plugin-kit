@@ -217,6 +217,10 @@ test('document operations persist only to the user store and reject stale or uns
   assert.equal(created.origin, 'user')
   assert.equal(typeof created.revision, 'string')
   assert.equal(catalog.get('alpha').body, 'alpha first', 'save refreshes the catalog before resolving')
+  assert.deepEqual(
+    (await operations.listPersonas()).find((item) => item.id === 'alpha'),
+    { id: 'alpha', name: 'Alpha', description: '', origin: 'user' },
+  )
 
   const firstRead = await operations.readDocument('alpha')
   assert.equal(firstRead.revision, created.revision)
@@ -271,6 +275,10 @@ test('document operations persist only to the user store and reject stale or uns
   assert.equal(fs.existsSync(path.join(userDir, 'default.md')), false)
   assert.equal(catalog.get('default').origin, 'bundled', 'deleting the override exposes the bundled default again')
   assert.equal(catalog.resolve(null).doc.body, 'bundled default')
+  assert.deepEqual(
+    (await operations.listPersonas()).find((item) => item.id === 'default'),
+    { id: 'default', name: 'Default', description: '', origin: 'bundled' },
+  )
   await assert.rejects(
     operations.deleteDocument('default', override.revision),
     (error) => error.code === 'conflict',
@@ -279,6 +287,7 @@ test('document operations persist only to the user store and reject stale or uns
   await assert.rejects(operations.deleteDocument('copy-of-default', null), (error) => error.code === 'invalid')
   assert.deepEqual(await operations.deleteDocument('copy-of-default', copied.revision), { id: 'copy-of-default' })
   assert.equal(catalog.get('copy-of-default'), undefined)
+  assert.equal((await operations.listPersonas()).some((item) => item.id === 'copy-of-default'), false)
 
   const files = fs.readdirSync(userDir)
   assert.equal(files.some((name) => name.endsWith('.tmp')), false)
@@ -308,6 +317,11 @@ test('persona HTTP handler validates requests and maps document operations', asy
   assert.equal(read.payload.ok, true)
   assert.equal(read.payload.result.origin, 'bundled')
   assert.equal(read.payload.result.revision, null)
+  const initialList = await invokePersonaHttp(handler, { body: JSON.stringify({ action: 'list' }) })
+  assert.equal(initialList.status, 200)
+  assert.deepEqual(initialList.payload.result, [
+    { id: 'default', name: 'Default', description: '', origin: 'bundled' },
+  ])
 
   const created = await invokePersonaHttp(handler, {
     body: JSON.stringify({
@@ -320,6 +334,11 @@ test('persona HTTP handler validates requests and maps document operations', asy
   const alphaRevision = created.payload.result.revision
   assert.equal(created.payload.result.origin, 'user')
   assert.equal((await operations.readDocument('alpha')).body, 'alpha body')
+  const createdList = await invokePersonaHttp(handler, { body: JSON.stringify({ action: 'list' }) })
+  assert.equal(createdList.status, 200)
+  assert.deepEqual(createdList.payload.result.find((item) => item.id === 'alpha'), {
+    id: 'alpha', name: 'Alpha', description: 'HTTP saved', origin: 'user',
+  })
 
   const stale = await invokePersonaHttp(handler, {
     body: JSON.stringify({
@@ -350,6 +369,9 @@ test('persona HTTP handler validates requests and maps document operations', asy
   assert.deepEqual(deleted.payload.result, { id: 'alpha' })
   assert.equal(fs.existsSync(path.join(userDir, 'alpha.md')), false)
   assert.equal(catalog.get('alpha'), undefined)
+  const deletedList = await invokePersonaHttp(handler, { body: JSON.stringify({ action: 'list' }) })
+  assert.equal(deletedList.status, 200)
+  assert.equal(deletedList.payload.result.some((item) => item.id === 'alpha'), false)
 
   const wrongMethod = await invokePersonaHttp(handler, { method: 'GET', body: '' })
   assert.equal(wrongMethod.status, 405)
@@ -414,41 +436,28 @@ test('command grammar and version-4 projection keep automatic and explicit selec
   for (const event of events) replay = applyPersonaState(replay, event)
   assert.deepEqual(replay, state)
 
-  let snapshot = {
-    revision: 1,
-    items: [
-      { id: 'default', name: 'Default', description: '', origin: 'bundled' },
-      { id: 'alpha', name: 'Alpha', description: '', origin: 'user' },
-    ],
-  }
-  const projection = createPersonaProjection({
-    getCatalogSnapshot: () => snapshot,
-    resolvePersona: (selectedId) => {
-      if (selectedId === 'alpha') return { doc: { id: 'alpha' }, missingPersonaId: null }
-      if (selectedId === 'ghost') return { doc: { id: 'default' }, missingPersonaId: 'ghost' }
-      return { doc: { id: 'default' }, missingPersonaId: null }
-    },
-  })
+  const projection = createPersonaProjection()
   assert.equal(projection.key, PROJECTION_KEY)
   assert.equal(projection.stateVersion, STATE_VERSION)
   assert.equal(projection.wire.summary, false)
 
   const automatic = projection.wire.view(initPersonaState({ agentPreset: 'minimal' }))
-  assert.equal(automatic.supported, false)
-  assert.equal(automatic.selectedPersonaId, null)
-  assert.equal(automatic.effectivePersonaId, 'default')
-  assert.equal(automatic.missingPersonaId, null)
-  assert.equal(projection.wire.view(initPersonaState({ agentPreset: 'minimal' })), automatic)
+  assert.deepEqual(automatic, {
+    preset: 'minimal',
+    supported: false,
+    enabled: true,
+    selectedPersonaId: null,
+  })
   assert.deepEqual(viewSchema.parse(automatic), automatic)
 
-  const missing = projection.wire.view({ ...state, selectedPersonaId: 'ghost', preset: 'standard' })
-  assert.equal(missing.selectedPersonaId, 'ghost')
-  assert.equal(missing.effectivePersonaId, 'default')
-  assert.equal(missing.missingPersonaId, 'ghost')
-
-  snapshot = { ...snapshot, revision: 2 }
-  const revised = projection.wire.view(initPersonaState({ agentPreset: 'minimal' }))
-  assert.notEqual(revised, automatic, 'catalog revision change produces a fresh view')
+  const explicit = projection.wire.view({ ...state, selectedPersonaId: 'ghost', preset: 'standard' })
+  assert.deepEqual(explicit, {
+    preset: 'standard',
+    supported: true,
+    enabled: true,
+    selectedPersonaId: 'ghost',
+  })
+  assert.deepEqual(viewSchema.parse(explicit), explicit)
 })
 
 function createSectionHarness() {
@@ -778,9 +787,9 @@ test('plugin apply writes the canonical user library, selects any source, and fa
   assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), defaultBody)
   const missingView = host.projectionDef.wire.view(host.stateOf(existing.session))
   assert.equal(missingView.selectedPersonaId, 'gamma')
-  assert.equal(missingView.effectivePersonaId, 'default')
-  assert.equal(missingView.missingPersonaId, 'gamma')
-  assert.equal(missingView.personas.some((item) => item.id === 'gamma'), false)
+  const missingList = await invokePersonaHttp(host.routes[0].handler, { body: JSON.stringify({ action: 'list' }) })
+  assert.equal(missingList.status, 200)
+  assert.equal(missingList.payload.result.some((item) => item.id === 'gamma'), false)
 
   writeUserPersona(userDir, { id: 'gamma', name: 'Gamma Restored', body: 'restored gamma body' })
   const restoreDeadline = Date.now() + 3000
@@ -797,9 +806,10 @@ test('plugin apply writes the canonical user library, selects any source, and fa
   }
   assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), 'imported alpha body')
   const revealedView = host.projectionDef.wire.view(host.stateOf(existing.session))
-  assert.equal(revealedView.effectivePersonaId, 'alpha')
-  assert.equal(revealedView.missingPersonaId, null)
-  assert.equal(revealedView.personas.find((item) => item.id === 'alpha').origin, 'imported')
+  assert.equal(revealedView.selectedPersonaId, 'alpha')
+  const revealedList = await invokePersonaHttp(host.routes[0].handler, { body: JSON.stringify({ action: 'list' }) })
+  assert.equal(revealedList.status, 200)
+  assert.equal(revealedList.payload.result.find((item) => item.id === 'alpha').origin, 'imported')
 
   writeUserPersona(userDir, { id: 'alpha', name: 'User Alpha Restored', body: 'restored alpha body' })
   const alphaDeadline = Date.now() + 3000

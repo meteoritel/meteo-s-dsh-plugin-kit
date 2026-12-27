@@ -51,10 +51,7 @@ export async function apply(ctx, config = {}) {
     return () => catalog.close()
   })
 
-  const projectionHandle = await ctx.sessionProjections.register(createPersonaProjection({
-    getCatalogSnapshot: () => catalog.getSnapshot(),
-    resolvePersona: (selectedPersonaId) => catalog.resolve(selectedPersonaId),
-  }))
+  const projectionHandle = await ctx.sessionProjections.register(createPersonaProjection())
   ctx.effect(() => () => projectionHandle.dispose())
 
   ctx.commands.register({

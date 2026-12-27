@@ -22,6 +22,9 @@ window.__ModuleLoader__.load({
       newDocument: '新建',
       editTitle: '编辑人格文档',
       newTitle: '新建人格文档',
+      editorSelectLabel: '当前编辑文档',
+      newUnsavedOption: '新建文档（未保存）',
+      missingLibraryItem: '不在当前人格库中',
       docName: '文档名',
       docNameHint: '创建后不可修改，用作文件名与会话选择',
       titleLabel: '展示标题',
@@ -50,6 +53,7 @@ window.__ModuleLoader__.load({
       requestFailed: '请求失败，请稍后重试。',
       discardTitle: '放弃未保存的修改？',
       discardBody: '当前修改尚未保存，放弃后无法恢复。',
+      discardSwitchBody: '当前修改尚未保存，放弃后将切换到所选人格文档，且无法恢复。',
       keepEditing: '继续编辑',
       discardChanges: '放弃修改',
       unsavedDeleteHint: '删除会同时丢弃当前未保存的修改。',
@@ -70,6 +74,9 @@ window.__ModuleLoader__.load({
       newDocument: 'New',
       editTitle: 'Edit persona document',
       newTitle: 'New persona document',
+      editorSelectLabel: 'Document being edited',
+      newUnsavedOption: 'New document (unsaved)',
+      missingLibraryItem: 'Not in the current persona library',
       docName: 'Document name',
       docNameHint: 'Fixed after creation; used as the filename and session identifier',
       titleLabel: 'Display title',
@@ -98,6 +105,7 @@ window.__ModuleLoader__.load({
       requestFailed: 'The request failed. Try again shortly.',
       discardTitle: 'Discard unsaved changes?',
       discardBody: 'The current edits have not been saved and cannot be recovered after discarding.',
+      discardSwitchBody: 'The current edits have not been saved and will be lost after switching to the selected persona document.',
       keepEditing: 'Keep editing',
       discardChanges: 'Discard changes',
       unsavedDeleteHint: 'Deleting will also discard the current unsaved edits.',
@@ -194,18 +202,20 @@ window.__ModuleLoader__.load({
     let personaEditorRequest = null
     let personaEditorSequence = 0
     const personaEditorListeners = new Set()
+    let personaLibrary = Object.freeze({ status: 'loading', personas: Object.freeze([]) })
+    let personaLibrarySequence = 0
+    const personaLibraryListeners = new Set()
 
     function setPersonaEditorRequest(next) {
       personaEditorRequest = next
       for (const listener of personaEditorListeners) listener()
     }
 
-    function openPersonaEditor(initialId, existingIds) {
+    function openPersonaEditor(initialId) {
       if (personaEditorRequest !== null) return
       setPersonaEditorRequest({
         key: ++personaEditorSequence,
         initialId,
-        existingIds,
       })
     }
 
@@ -226,11 +236,99 @@ window.__ModuleLoader__.load({
       return request
     }
 
+    function setPersonaLibrary(next) {
+      personaLibrary = Object.freeze(next)
+      for (const listener of personaLibraryListeners) listener()
+    }
+
+    function normalizeLibraryItems(personas) {
+      return [...personas]
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          description: item.description,
+          origin: item.origin,
+        }))
+        .sort((left, right) => left.id.localeCompare(right.id))
+    }
+
+    async function refreshPersonaLibrary(request) {
+      const sequence = ++personaLibrarySequence
+      if (personaLibrary.personas.length === 0) {
+        setPersonaLibrary({ status: 'loading', personas: personaLibrary.personas })
+      }
+      try {
+        const personas = await request({ action: 'list' })
+        if (sequence !== personaLibrarySequence) return personaLibrary
+        setPersonaLibrary({ status: 'ready', personas: normalizeLibraryItems(personas) })
+      } catch (error) {
+        if (sequence === personaLibrarySequence && personaLibrary.status !== 'ready') {
+          setPersonaLibrary({ status: 'error', personas: personaLibrary.personas })
+        }
+        throw error
+      }
+      return personaLibrary
+    }
+
+    function upsertLibraryPersona(doc) {
+      personaLibrarySequence += 1
+      const personas = personaLibrary.personas.filter((item) => item.id !== doc.id)
+      personas.push({
+        id: doc.id,
+        name: doc.name,
+        description: doc.description,
+        origin: doc.origin,
+      })
+      setPersonaLibrary({ status: 'ready', personas: normalizeLibraryItems(personas) })
+    }
+
+    function usePersonaLibrary(request) {
+      const [library, setLibrary] = React.useState(personaLibrary)
+      React.useEffect(() => {
+        const sync = () => setLibrary(personaLibrary)
+        const refresh = () => {
+          refreshPersonaLibrary(request).catch(() => {})
+        }
+        const onFocus = () => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+          refresh()
+        }
+        personaLibraryListeners.add(sync)
+        sync()
+        refresh()
+        if (typeof window !== 'undefined') window.addEventListener('focus', onFocus)
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onFocus)
+        return () => {
+          personaLibraryListeners.delete(sync)
+          if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus)
+          if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onFocus)
+        }
+      }, [request])
+      return library
+    }
+
+    function resolvePersonaLibraryState(view, personas) {
+      const selected = view.selectedPersonaId
+      const hasSelected = selected !== null && personas.some((item) => item.id === selected)
+      const hasDefault = personas.some((item) => item.id === 'default')
+      return {
+        effectivePersonaId: hasSelected ? selected : hasDefault ? 'default' : null,
+        missingPersonaId: selected !== null && !hasSelected ? selected : null,
+      }
+    }
+
     function errorMessage(error, t) {
       if (error?.code === 'conflict') return t('conflict')
       if (error?.code === 'invalid') return t('invalidDraft')
       if (error?.code === 'not-found') return t('notFound')
       return t('requestFailed')
+    }
+
+    function originLabelFor(t, origin) {
+      if (origin === 'bundled') return t('originBundled')
+      if (origin === 'imported') return t('originImported')
+      if (origin === 'user') return t('originUser')
+      return null
     }
 
     function renderSwitchTrack(enabled) {
@@ -390,11 +488,11 @@ window.__ModuleLoader__.load({
     }
 
     function PersonaEditor(props) {
-      const { t, request, initialId, existingIds, onClose } = props
+      const { t, request, initialId, personas, onClose } = props
       const [mode, setMode] = React.useState(initialId ? 'loading' : 'new')
+      const [currentId, setCurrentId] = React.useState(initialId ?? null)
       const [draft, setDraft] = React.useState(EMPTY_PERSONA_DRAFT)
       const [baseline, setBaseline] = React.useState(EMPTY_PERSONA_DRAFT)
-      const [knownIds, setKnownIds] = React.useState(existingIds)
       const [origin, setOrigin] = React.useState(null)
       const [revision, setRevision] = React.useState(null)
       const [busyAction, setBusyAction] = React.useState(null)
@@ -432,6 +530,7 @@ window.__ModuleLoader__.load({
 
       function applyDocument(doc) {
         const next = { id: doc.id, name: doc.name, description: doc.description, body: doc.body }
+        setCurrentId(doc.id)
         setDraft(next)
         setBaseline(next)
         setOrigin(doc.origin)
@@ -443,6 +542,7 @@ window.__ModuleLoader__.load({
 
       function startNew() {
         cancelPending()
+        setCurrentId(null)
         setDraft(EMPTY_PERSONA_DRAFT)
         setBaseline(EMPTY_PERSONA_DRAFT)
         setOrigin(null)
@@ -458,6 +558,7 @@ window.__ModuleLoader__.load({
 
       async function loadExisting(id) {
         const controller = beginRequest()
+        setCurrentId(id)
         setMode('loading')
         setBaseline(draft)
         setBusyAction(null)
@@ -522,7 +623,7 @@ window.__ModuleLoader__.load({
           const root = confirmDiscard ? confirmRef.current : dialogRef.current
           if (!root) return
           const focusable = [...root.querySelectorAll(
-            'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
           )].filter((element) => element.offsetParent !== null)
           if (focusable.length === 0) {
             event.preventDefault()
@@ -551,7 +652,7 @@ window.__ModuleLoader__.load({
       function requestClose() {
         if (busy) return
         if (dirty) {
-          setConfirmDiscard('close')
+          setConfirmDiscard({ type: 'close' })
           setConfirmDelete(false)
           return
         }
@@ -559,17 +660,19 @@ window.__ModuleLoader__.load({
       }
 
       function performDiscardAction() {
-        const action = confirmDiscard
+        const pending = confirmDiscard
         setConfirmDiscard(null)
-        if (action === 'close') onClose()
-        else if (action === 'new') startNew()
-        else if (action === 'reload') loadExisting(draft.id)
+        if (pending === null) return
+        if (pending.type === 'close') onClose()
+        else if (pending.type === 'new') startNew()
+        else if (pending.type === 'reload') loadExisting(currentId)
+        else if (pending.type === 'switch') loadExisting(pending.id)
       }
 
       function requestNew() {
         if (busy) return
         if (dirty) {
-          setConfirmDiscard('new')
+          setConfirmDiscard({ type: 'new' })
           setConfirmDelete(false)
           return
         }
@@ -578,18 +681,29 @@ window.__ModuleLoader__.load({
 
       function requestReload() {
         if (busy) return
+        if (currentId === null) return
         if (dirty) {
-          setConfirmDiscard('reload')
+          setConfirmDiscard({ type: 'reload' })
           setConfirmDelete(false)
           return
         }
-        loadExisting(draft.id)
+        loadExisting(currentId)
+      }
+
+      function requestSwitch(id) {
+        if (busy || currentId === id || confirmDelete) return
+        if (dirty) {
+          setConfirmDiscard({ type: 'switch', id })
+          setConfirmDelete(false)
+          return
+        }
+        loadExisting(id)
       }
 
       async function save() {
         if (busy || mode === 'loading' || mode === 'failed') return
         const normalizedId = draft.id.trim()
-        if (mode === 'new' && knownIds.includes(normalizedId)) {
+        if (mode === 'new' && personas.some((item) => item.id === normalizedId)) {
           setError(t('idExists'))
           setConflict(false)
           setNotice('')
@@ -611,9 +725,10 @@ window.__ModuleLoader__.load({
           }, controller.signal)
           if (!isCurrent(controller)) return
           applyDocument(saved)
-          setKnownIds((current) => current.includes(saved.id) ? current : [...current, saved.id])
+          upsertLibraryPersona(saved)
           setBusyAction(null)
           setNotice(t('saved'))
+          refreshPersonaLibrary(request).catch(() => {})
         } catch (saveError) {
           if (!isCurrent(controller) || controller.signal.aborted) return
           setBusyAction(null)
@@ -637,6 +752,8 @@ window.__ModuleLoader__.load({
         try {
           await request({ action: 'delete', id: draft.id, expectedRevision: revision }, controller.signal)
           if (!isCurrent(controller)) return
+          await refreshPersonaLibrary(request).catch(() => {})
+          if (!isCurrent(controller)) return
           onClose()
         } catch (deleteError) {
           if (!isCurrent(controller) || controller.signal.aborted) return
@@ -655,15 +772,58 @@ window.__ModuleLoader__.load({
         )
       }
 
-      const originText = origin === 'bundled'
-        ? t('originBundled')
-        : origin === 'imported'
-          ? t('originImported')
-          : origin === 'user'
-            ? t('originUser')
-            : null
+      const originText = originLabelFor(t, origin)
       const titleId = 'coreutils-persona-editor-title'
       const discardTitleId = 'coreutils-persona-discard-title'
+      const selectorId = 'coreutils-persona-editor-select'
+      const NEW_PERSONA_OPTION = '__new__'
+      const selectorDisabled = busy || confirmDelete
+      const currentInLibrary = currentId !== null && personas.some((item) => item.id === currentId)
+      const selectOptions = []
+      if (mode === 'new') {
+        selectOptions.push(h('option', { key: NEW_PERSONA_OPTION, value: NEW_PERSONA_OPTION }, t('newUnsavedOption')))
+      }
+      if (currentId !== null && !currentInLibrary) {
+        selectOptions.push(h('option', { key: `missing-${currentId}`, value: currentId },
+          `${draft.name || currentId} (${currentId}) · ${t('missingLibraryItem')}`))
+      }
+      for (const item of personas) {
+        const sourceLabel = originLabelFor(t, item.origin)
+        const label = sourceLabel
+          ? `${item.name} (${item.id}) · ${sourceLabel}`
+          : `${item.name} (${item.id})`
+        selectOptions.push(h('option', { key: `persona-${item.id}`, value: item.id }, label))
+      }
+      const selectorBar = h('div', {
+        style: {
+          background: 'var(--dsw-alias-bg-base)',
+          borderBottom: '1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent)',
+          display: 'flex',
+          flexShrink: 0,
+          padding: '12px 20px',
+        },
+      },
+        h('label', { htmlFor: selectorId, style: { ...fieldStyle, flex: 1, minWidth: 0 } },
+          h('span', { style: mutedText() }, t('editorSelectLabel')),
+          h('select', {
+            id: selectorId,
+            name: 'persona-editor-select',
+            value: mode === 'new' ? NEW_PERSONA_OPTION : (currentId ?? ''),
+            disabled: selectorDisabled,
+            style: {
+              ...inputStyle,
+              cursor: selectorDisabled ? 'default' : 'pointer',
+              opacity: selectorDisabled ? 0.55 : 1,
+              padding: '6px 8px',
+            },
+            onChange: (event) => {
+              const value = event.target.value
+              if (value === NEW_PERSONA_OPTION) return
+              requestSwitch(value)
+            },
+          }, selectOptions),
+        ),
+      )
       const header = h('div', {
         style: {
           alignItems: 'center',
@@ -744,6 +904,7 @@ window.__ModuleLoader__.load({
             },
           },
             header,
+            selectorBar,
             content,
             footer,
             confirmDiscard !== null
@@ -776,7 +937,8 @@ window.__ModuleLoader__.load({
                   },
                 },
                   h('div', { id: discardTitleId, style: { fontSize: '15px', fontWeight: 600, lineHeight: '22px' } }, t('discardTitle')),
-                  h('p', { style: { ...mutedText(), margin: '8px 0 16px' } }, t('discardBody')),
+                  h('p', { style: { ...mutedText(), margin: '8px 0 16px' } },
+                    confirmDiscard?.type === 'switch' ? t('discardSwitchBody') : t('discardBody')),
                   h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'flex-end' } },
                     h('button', {
                       type: 'button',
@@ -814,10 +976,10 @@ window.__ModuleLoader__.load({
             style: { display: 'flex', flex: 1, flexDirection: 'column', alignItems: 'flex-start', gap: '12px', padding: '24px 20px' },
           },
             h('span', { style: mutedText('var(--dsw-alias-state-warn-primary)') }, error || t('requestFailed')),
-            initialId ? h('button', {
+            currentId !== null ? h('button', {
               type: 'button',
               style: modalButtonStyle,
-              onClick: () => loadExisting(initialId),
+              onClick: () => loadExisting(currentId),
             }, t('reload')) : null,
           ),
           null,
@@ -974,6 +1136,7 @@ window.__ModuleLoader__.load({
 
     function PersonaPane(props) {
       const view = props.useProjection('coreutilsPersona')
+      const library = usePersonaLibrary(props.requestPersona)
       const [busy, setBusy] = React.useState(false)
       const switchRef = React.useRef(null)
 
@@ -998,24 +1161,26 @@ window.__ModuleLoader__.load({
         return h('div', { style: { padding: '6px 8px', width: '100%', boxSizing: 'border-box' } }, h('span', { style: mutedText() }, props.t('loading')))
       }
 
+      const resolution = resolvePersonaLibraryState(view, library.personas)
+      const libraryReady = library.status === 'ready' || library.personas.length > 0
       const disabled = props.locked || busy || !view.supported
-      const missingSelected = view.enabled && view.missingPersonaId !== null
+      const missingSelected = view.enabled && libraryReady && resolution.missingPersonaId !== null
 
       const controls = [
         h('button', {
           key: 'editor',
           type: 'button',
           role: 'menuitem',
-          disabled: props.locked,
+          disabled: props.locked || !libraryReady,
           style: {
             ...menuRowStyle,
-            cursor: props.locked ? 'default' : 'pointer',
-            opacity: props.locked ? 0.55 : 1,
+            cursor: props.locked || !libraryReady ? 'default' : 'pointer',
+            opacity: props.locked || !libraryReady ? 0.55 : 1,
             padding: '6px 8px',
           },
           onClick: () => {
-            if (props.locked) return
-            openPersonaEditor(view.effectivePersonaId, view.personas.map((item) => item.id))
+            if (props.locked || !libraryReady) return
+            openPersonaEditor(resolution.effectivePersonaId)
           },
         },
           h('span', { style: { alignItems: 'center', display: 'flex', gap: '6px' } },
@@ -1076,58 +1241,85 @@ window.__ModuleLoader__.load({
           style: { ...mutedText(), padding: '8px 8px 2px' },
         }, props.t('personasLabel')))
 
-        for (const item of view.personas) {
-          const selected = item.id === view.effectivePersonaId
-          controls.push(h('button', {
-            key: item.id,
-            type: 'button',
-            role: 'menuitemradio',
-            'aria-checked': selected,
-            disabled,
-            title: item.description || item.name,
-            style: {
-              ...menuRowStyle,
-              alignItems: 'flex-start',
-              cursor: disabled ? 'default' : 'pointer',
-              gap: '8px',
-              justifyContent: 'flex-start',
-              minHeight: 0,
-              opacity: disabled ? 0.6 : 1,
-              padding: '6px 8px',
-            },
-            onClick: () => run(`/coreutils-persona select ${item.id}`),
+        if (library.status === 'loading' && library.personas.length === 0) {
+          controls.push(h('div', { key: 'list-loading', style: { ...mutedText(), padding: '4px 8px' } }, props.t('loading')))
+        } else if (library.status === 'error' && library.personas.length === 0) {
+          controls.push(h('div', {
+            key: 'list-error',
+            style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px', padding: '2px 8px 4px' },
           },
-            renderRadioIndicator(selected),
-            h('span', { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 } },
-              h('span', { style: { color: 'var(--dsw-alias-label-primary)', fontSize: '13px', lineHeight: '20px' } }, item.name),
-              item.description
-                ? h('span', { style: { ...mutedText(), wordBreak: 'break-word' } }, item.description)
-                : null,
-            ),
+            h('span', { style: mutedText('var(--dsw-alias-state-warn-primary)') }, props.t('requestFailed')),
+            h('button', {
+              type: 'button',
+              style: smallButtonStyle,
+              onClick: () => {
+                refreshPersonaLibrary(props.requestPersona).catch(() => {})
+              },
+            }, props.t('reload')),
           ))
+        } else {
+          for (const item of library.personas) {
+            const selected = item.id === resolution.effectivePersonaId
+            controls.push(h('button', {
+              key: item.id,
+              type: 'button',
+              role: 'menuitemradio',
+              'aria-checked': selected,
+              disabled,
+              title: item.description || item.name,
+              style: {
+                ...menuRowStyle,
+                alignItems: 'flex-start',
+                cursor: disabled ? 'default' : 'pointer',
+                gap: '8px',
+                justifyContent: 'flex-start',
+                minHeight: 0,
+                opacity: disabled ? 0.6 : 1,
+                padding: '6px 8px',
+              },
+              onClick: () => run(`/coreutils-persona select ${item.id}`),
+            },
+              renderRadioIndicator(selected),
+              h('span', { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 } },
+                h('span', { style: { color: 'var(--dsw-alias-label-primary)', fontSize: '13px', lineHeight: '20px' } }, item.name),
+                item.description
+                  ? h('span', { style: { ...mutedText(), wordBreak: 'break-word' } }, item.description)
+                  : null,
+              ),
+            ))
+          }
         }
 
         if (missingSelected) {
           controls.push(h('div', {
             key: 'missing',
             style: { ...mutedText('var(--dsw-alias-state-warn-primary)'), padding: '4px 8px' },
-          }, props.t('missingFile'), view.missingPersonaId))
+          }, props.t('missingFile'), resolution.missingPersonaId))
         }
       }
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '2px', padding: '2px 0', width: '100%', boxSizing: 'border-box' } }, controls)
     }
 
+    function PersonaEditorHost(props) {
+      const library = usePersonaLibrary(props.requestPersona)
+      return h(PersonaEditor, {
+        t: props.t,
+        request: props.requestPersona,
+        initialId: props.editor.initialId,
+        personas: library.personas,
+        onClose: closePersonaEditor,
+      })
+    }
+
     function PersonaEditorOverlay(props) {
       const editor = usePersonaEditorRequest()
       if (editor === null) return null
-      return h(PersonaEditor, {
+      return h(PersonaEditorHost, {
         key: editor.key,
         t: props.t,
-        request: props.requestPersona,
-        initialId: editor.initialId,
-        existingIds: editor.existingIds,
-        onClose: closePersonaEditor,
+        requestPersona: props.requestPersona,
+        editor,
       })
     }
 
@@ -1156,6 +1348,7 @@ window.__ModuleLoader__.load({
           locale: LOCALE_NS,
           inject: (sessionId) => ({
             runCommand: (line) => runPersonaCommand(ctx, sessionId, line),
+            requestPersona: requestPersonaDocument,
           }),
         }, PersonaPane))
 
@@ -1165,7 +1358,7 @@ window.__ModuleLoader__.load({
           order: 150,
           locale: LOCALE_NS,
           inject: () => ({
-            requestPersona: (body, signal) => requestPersonaDocument(body, signal),
+            requestPersona: requestPersonaDocument,
           }),
         }, PersonaEditorOverlay))
       },

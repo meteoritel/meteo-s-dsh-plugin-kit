@@ -7,6 +7,11 @@ export class PersonaOperations {
     this.catalog = catalog
   }
 
+  async listPersonas() {
+    this.catalog.load()
+    return this.catalog.getSnapshot().items
+  }
+
   async readDocument(id) {
     if (!isValidPersonaId(id)) {
       throw new PersonaOperationError('invalid', `Invalid persona id: ${id}`)

@@ -96,27 +96,14 @@ export const stateSchema = z.object({
   pending: z.record(z.string().min(1), z.string()),
 })
 
-const sourceSchema = z.enum(['bundled', 'imported', 'user'])
-
 export const viewSchema = z.object({
   preset: z.string().nullable(),
   supported: z.boolean(),
   enabled: z.boolean(),
   selectedPersonaId: z.string().nullable(),
-  effectivePersonaId: z.string().nullable(),
-  missingPersonaId: z.string().nullable(),
-  personas: z.array(z.object({
-    id: z.string(),
-    name: z.string(),
-    description: z.string(),
-    origin: sourceSchema,
-  })),
 })
 
-export function createPersonaProjection({ getCatalogSnapshot, resolvePersona }) {
-  let cachedKey = null
-  let cachedView = null
-
+export function createPersonaProjection() {
   return {
     key: PROJECTION_KEY,
     stateSchema,
@@ -127,29 +114,12 @@ export function createPersonaProjection({ getCatalogSnapshot, resolvePersona }) 
       viewSchema,
       summary: false,
       view(state) {
-        const catalogSnapshot = getCatalogSnapshot()
-        const resolution = resolvePersona(state.selectedPersonaId)
-        const effectivePersonaId = resolution.doc === undefined ? null : resolution.doc.id
-        const key = [
-          state.preset ?? '',
-          state.enabled,
-          state.selectedPersonaId ?? '',
-          effectivePersonaId ?? '',
-          resolution.missingPersonaId ?? '',
-          catalogSnapshot.revision,
-        ].join('|')
-        if (key === cachedKey && cachedView !== null) return cachedView
-        cachedKey = key
-        cachedView = {
+        return {
           preset: state.preset,
           supported: SUPPORTED_PRESETS.includes(state.preset),
           enabled: state.enabled,
           selectedPersonaId: state.selectedPersonaId,
-          effectivePersonaId,
-          missingPersonaId: resolution.missingPersonaId,
-          personas: catalogSnapshot.items,
         }
-        return cachedView
       },
     },
   }
