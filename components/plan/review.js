@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { buildEnhancedPlanGuidance, ENHANCED_PLAN_RETIREMENT, ENHANCED_PLAN_SECTION_NAME } from './prompt.js'
 import { decodeAnswer, digest, FEEDBACK_SOURCE_KIND, feedbackSummary, feedbackText, isPlanQuestion, normalizePlan, RECEIPT_PREFIX, reviewQuestions } from './protocol.js'
 
 const EXIT = 'exit_plan_mode'
@@ -22,6 +23,21 @@ export function installReview(ctx, handle, nativeTools, { approveWithComments = 
   const programs = new Map()
   const lifetime = new AbortController()
   const read = agent => handle.stateOf(agent.session)
+  const guidance = buildEnhancedPlanGuidance({ approveWithComments })
+
+  ctx.systemPrompt.section({
+    name: ENHANCED_PLAN_SECTION_NAME,
+    order: ctx.systemPrompt.getSectionOrder('PLAN_POLICY') + 5,
+    interpolate: false,
+    retirement: ENHANCED_PLAN_RETIREMENT,
+    text(context) {
+      const agent = context.agent
+      if (!agent || agent.session.header.origin === 'subagent') return ''
+      const mode = ctx.planMode.get(agent)
+      const state = read(agent)
+      return state.entered || mode.active || mode.pending === true ? guidance : ''
+    },
+  })
 
   function registered({ agent, definition, toolStep }) {
     return toolStep instanceof ToolStep && toolStep.agent === agent && definition?.name === EXIT && !definition.origin &&

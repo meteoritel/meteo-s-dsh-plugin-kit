@@ -100,10 +100,23 @@ test('PTC joins the exact dispatched child with its outer program and preserves 
 
 test('unrelated events and internal command epochs do not publish new views', () => {
   const state = projection.init({ id: 's' })
+  assert.equal(state.entered, false)
   assert.equal(projection.wire.summary, false)
   assert.equal(projection.apply(state, { type: 'step/start' }), state)
   for (const event of [start, { type: 'plan/mode', data: { active: false } },
     { type: 'command/run', data: { name: 'plan' } }]) {
     assert.equal(projection.apply(state, { ...event, seq: 1 }).view, state.view)
   }
+  const entered = projection.apply(state, { type: 'plan/mode', data: { active: true }, seq: 2 })
+  assert.equal(entered.entered, true)
+  const exited = projection.apply(entered, { type: 'plan/mode', data: { active: false }, seq: 3 })
+  assert.equal(exited.entered, true)
+  assert.deepEqual(Object.keys(projection.wire.view(exited)).sort(), ['active', 'reviews'])
+})
+
+test('mismatched directive in v2 feedback notice is rejected during replay', () => {
+  const invalidPacket = JSON.stringify({ ...JSON.parse(text), directive: 'stale directive' })
+  const badQueue = { type: 'agent/inbox/spliced', data: { target: 'next-step',
+    inserted: [{ ...message, content: [{ type: 'text', text: invalidPacket }] }] } }
+  assert.equal(replay(call, badQueue).queued, false)
 })

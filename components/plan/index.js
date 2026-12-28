@@ -5,7 +5,7 @@ import { projection } from './projection.js'
 import { installReview } from './review.js'
 
 export const name = 'meteo-plan'
-export const inject = ['planMode', 'tools', 'userQuestions', 'agents', 'sessionProjections']
+export const inject = ['planMode', 'tools', 'userQuestions', 'agents', 'sessionProjections', 'systemPrompt']
 export const Config = Schema.object({
   mode: Schema.union(['native', 'enhanced']).default('native'),
   toolPolicy: Schema.union(['prompt', 'restricted']).default('prompt'),

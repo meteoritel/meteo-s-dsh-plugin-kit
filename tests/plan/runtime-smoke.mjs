@@ -121,6 +121,17 @@ async function run(presetName) {
     response = ({ questions }) => ({ answers: [{ id: questions[0].id, selected: ['Keep planning'] }] })
     const disabled = preset.ctx.plugin(meteo, { mode: 'native' })
     await disabled
+    const systemPrompt = ctx.get('systemPrompt')
+    const { scopeOf } = host('@deepseek-ai/dsh-scope')
+    const assembleFor = async target => {
+      if (target.ctx) {
+        return systemPrompt.assemble({ session: target.session, scope: scopeOf(target.ctx), agent: target })
+      }
+      const targetScope = createScope(preset.ctx, target, { parent: scopeOf(preset.ctx) })
+      try { return await systemPrompt.assemble({ session: target.session, scope: scopeOf(targetScope.ctx), agent: target }) }
+      finally { await targetScope.dispose() }
+    }
+    assert.equal((await assembleFor(agent)).sections.some(s => s.name === 'meteo-plan:policy'), false)
     const native = await execute(agent, 'native')
     assert.equal(native.error?.info?.code, 'PLAN_REVISION_REQUESTED', JSON.stringify(native))
     assert.deepEqual(deliveries, [1])
@@ -129,6 +140,17 @@ async function run(presetName) {
     await disabled.dispose()
     const plugin = preset.ctx.plugin(meteo, { mode: 'enhanced' })
     await plugin
+    const fresh = makeAgent('fresh-' + presetName, presetName)
+    assert.equal((await assembleFor(fresh)).sections.find(s => s.name === 'meteo-plan:policy')?.text ?? '', '')
+    const sub = makeAgent('sub-' + presetName, presetName)
+    sub.session.header.origin = 'subagent'
+    sub.session.append('plan/mode', { active: true })
+    assert.equal((await assembleFor(sub)).sections.find(s => s.name === 'meteo-plan:policy')?.text ?? '', '')
+    const activeAssembly = await assembleFor(agent)
+    const policyNames = activeAssembly.sections.map(s => s.name)
+    assert.ok(policyNames.indexOf('meteo-plan:policy') > policyNames.indexOf('plan:status'))
+    const enhancedPolicyText = activeAssembly.sections.find(s => s.name === 'meteo-plan:policy')?.text
+    assert.match(enhancedPolicyText, /plan-review-feedback/)
     const unit = units.get('meteoPlanReview')
     const replay = () => unit.stateSchema.parse(agent.session.events.reduce(unit.apply, unit.init(agent.session.header, 0)))
     const latest = () => replay().view.reviews.at(-1)
@@ -246,6 +268,7 @@ async function run(presetName) {
     assert.deepEqual(controller.get(agent), { active: true, pending: false })
     assert.equal((await boundary(agent)).startsRequestSeries, true)
     assert.equal(replay().view.active, false)
+    assert.equal((await assembleFor(agent)).sections.find(s => s.name === 'meteo-plan:policy')?.text, enhancedPolicyText)
     controller.set(agent, true)
     await boundary(agent)
     if (ptc) {
@@ -273,6 +296,7 @@ async function run(presetName) {
     const outstanding = execute(agent, 'unload')
     await waiting.promise
     await plugin.dispose()
+    assert.equal((await assembleFor(agent)).sections.some(s => s.name === 'meteo-plan:policy'), false)
     assert.equal((await outstanding).isError, true)
     assert.equal(pauses.size, 0)
     assert.deepEqual(controller.get(agent), { active: true })

@@ -75,7 +75,7 @@ test('runtime modules pass syntax checks', () => {
     'components/persona/catalog.js',
     'components/persona/state.js',
     'components/persona/client.js',
-    'components/plan/index.js', 'components/plan/review.js', 'components/plan/projection.js',
+    'components/plan/index.js', 'components/plan/prompt.js', 'components/plan/protocol.js', 'components/plan/review.js', 'components/plan/projection.js',
     'dist/client.js',
   ]
   for (const rel of files) {

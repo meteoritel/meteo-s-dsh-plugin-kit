@@ -19,6 +19,7 @@ const reviewSchema = z.strictObject({
 const viewSchema = z.strictObject({ active: z.boolean(), reviews: z.array(reviewSchema) })
 const stateSchema = z.strictObject({
   sessionId: z.string(), preset: z.string().nullable(), epoch: z.int(), turn: z.int().nullable(),
+  entered: z.boolean(),
   view: viewSchema, calls: z.array(z.strictObject({ seq: z.int(), rawDigest: z.string(), turn: z.int().nullable() })),
   batches: z.array(z.string()),
 })
@@ -112,9 +113,9 @@ function trackMessage(state, message, admission) {
 }
 
 export const projection = {
-  key: 'meteoPlanReview', stateVersion: 4, stateSchema,
+  key: 'meteoPlanReview', stateVersion: 5, stateSchema,
   init: header => ({ sessionId: header.id, preset: header.agentPreset ?? null, epoch: 0, turn: null,
-    calls: [], batches: [], view: { active: false, reviews: [] } }),
+    entered: false, calls: [], batches: [], view: { active: false, reviews: [] } }),
   apply(state, event) {
     const { type, data, seq } = event
     switch (type) {
@@ -122,7 +123,7 @@ export const projection = {
       case 'turn/end': return { ...state, turn: null }
       case 'agent-preset/selected': return { ...state, preset: data.agentPreset, epoch: seq }
       case 'command/run': return data.name === 'plan' ? { ...state, epoch: seq } : state
-      case 'plan/mode': return { ...state, epoch: seq,
+      case 'plan/mode': return { ...state, epoch: seq, entered: state.entered || data.active,
         view: state.view.active === data.active ? state.view : { ...state.view, active: data.active } }
       case 'tool/call': case 'tool/ptc-dispatch-start': return submit(state, event)
       case 'tool/result': case 'tool/ptc-dispatch': return settle(state, event)
