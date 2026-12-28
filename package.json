@@ -32,6 +32,8 @@
     "./persona": "./components/persona/index.js",
     "./client": "./dist/client.js",
     "./plan": "./components/plan/index.js",
+    "./plan/api": "./components/plan/http.js",
+    "./plan/api/locale/*.json": "./components/plan/locale/*.json",
     "./plan/locale/*.json": "./components/plan/locale/*.json",
     "./ptc": "./components/ptc/index.js",
     "./ptc/search": "./components/ptc/search.js",
@@ -79,14 +81,12 @@
   },
   "dependencies": {
     "@deepseek-ai/dsh-home-paths": "^0.4.0-alpha.1",
-    "@noble/hashes": "^2.5.1",
     "zod": "^4.6.6"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.3.0",
     "@deepseek-ai/dsh-llm": "^0.4.0-rc.1",
-    "@deepseek-ai/dsh-plan-mode": "^0.4.0-rc.1",
-    "@deepseek-ai/dsh-user-questions": "^0.4.0-rc.1",
+    "@deepseek-ai/dsh-scope": "^0.4.0-rc.1",
     "@deepseek-ai/dsh-bash-local": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-bash-sandbox": "^0.4.0-alpha.1",
     "@deepseek-ai/dsh-pwsh-sandbox": "^0.4.0-alpha.1",
@@ -113,7 +113,6 @@
   "devDependencies": {
     "decode-named-character-reference": "^1.3.0",
     "esbuild": "^0.28.2",
-    "fake-indexeddb": "^6.2.9",
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm": "^3.1.0",
     "micromark-extension-gfm": "^3.0.0"

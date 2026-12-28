@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(hostRequire) {
     const React = hostRequire('react')
     const { installPersona } = require('../components/persona/client.js')
-    const { installPlan } = require('../components/plan/client/composer.js')
+    const { installPlan } = require('../components/plan/client/card.js')
     return {
       inject: ['slots', 'locale', 'sessions'],
       apply(ctx) {

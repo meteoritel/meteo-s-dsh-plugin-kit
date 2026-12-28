@@ -1,29 +1,86 @@
 import Schema from '@deepseek-ai/schemastery'
-import { PlanModeController } from '@deepseek-ai/dsh-plan-mode'
-import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import { scopeChainOf, scopeOf } from '@deepseek-ai/dsh-scope'
+import { actionsByAgent, createActions } from './actions.js'
+import { copyInheritedPlan, withPlanLock } from './artifacts.js'
 import { projection } from './projection.js'
-import { installReview } from './review.js'
+import { planning } from './prompt.js'
+import { installTools } from './tools.js'
 
 export const name = 'meteo-plan'
-export const inject = ['planMode', 'tools', 'userQuestions', 'agents', 'sessionProjections', 'systemPrompt']
-export const Config = Schema.object({
-  mode: Schema.union(['native', 'enhanced']).default('native'),
-  toolPolicy: Schema.union(['prompt', 'restricted']).default('prompt'),
-  approveWithComments: Schema.boolean().default(true),
-})
+export const inject = ['planMode', 'tools', 'agents', 'sessionProjections', 'systemPrompt']
+export const Config = Schema.object({ mode: Schema.union(['native', 'enhanced']).default('native') })
 
 export async function apply(ctx, config) {
-  if (config.toolPolicy === 'restricted') {
-    throw new Error('Plan: restricted policy is not available / 未验证强制只读，无法启用 restricted')
-  }
-  const handle = await ctx.sessionProjections.register(projection)
   if (config.mode !== 'enhanced') return
-  // rc.1 exposes no owner on ToolDefinition. Read the controller's registry only for identity;
-  // an Agent-local registration can shadow the preset with an identical name and schema.
-  const nativeTools = ctx.planMode.exitTool
-  if (!(ctx.planMode instanceof PlanModeController) || !(nativeTools instanceof AgentToolRegistry)) {
-    ctx.logger.warn('Plan: unknown controller; keeping native review / 控制器身份未知，保留原生审阅')
-    return
+  const handle = await ctx.sessionProjections.register(projection)
+  const stateOf = agent => handle.stateOf(agent.session)
+  const actions = createActions(ctx, stateOf)
+  const refresh = installTools(ctx, stateOf)
+  const preset = scopeOf(ctx)
+  const bound = new Map()
+
+  function unbind(agent) {
+    const dispose = bound.get(agent)
+    if (!dispose) return
+    dispose()
+    bound.delete(agent)
+    if (actionsByAgent.get(agent) === actions) actionsByAgent.delete(agent)
   }
-  installReview(ctx, handle, nativeTools, config)
+
+  function exit(agent) {
+    try {
+      actions.exitAtIdle(agent)
+    } catch (error) {
+      ctx.logger.warn('Plan mode exit pending: %s', error.message)
+    }
+  }
+
+  async function bind(agent) {
+    if (agent.session.header.origin === 'subagent' || !scopeChainOf(agent).includes(preset)) {
+      unbind(agent)
+      return
+    }
+    if (bound.has(agent)) return
+    const dispose = agent.ctx.get('tools').restrict({ deny: ['exit_plan_mode'] })
+    bound.set(agent, dispose)
+    actionsByAgent.set(agent, actions)
+    refresh(agent)
+    if (agent.session.inheritedEventCount) {
+      try {
+        await withPlanLock(agent.id, () => copyInheritedPlan(agent.session, stateOf(agent)))
+      } catch (error) {
+        ctx.logger.warn('Plan fork copy failed: %s', error.message)
+      }
+    }
+    exit(agent)
+  }
+
+  function bindSafely(agent) {
+    void bind(agent).catch(error => ctx.logger.warn('Plan binding failed: %s', error.message))
+  }
+
+  ctx.systemPrompt.section({
+    name: 'plan:policy', order: ctx.systemPrompt.getSectionOrder('PLAN_POLICY'), interpolate: false,
+    retirement: 'Plan mode rules no longer apply.', replacement: '',
+    text({ agent }) {
+      if (!agent || agent.session.header.origin === 'subagent') return ''
+      const { active, pending } = ctx.planMode.get(agent)
+      return (pending ?? active) && !stateOf(agent).view.submitted ? planning : ''
+    },
+  })
+  ctx.on('agent/pre-step', actions.preStep)
+  ctx.on('agent/status', ({ agent, status }) => {
+    if (status === 'idle' && bound.has(agent)) exit(agent)
+  })
+  ctx.on('agent/created', ({ agent }) => bindSafely(agent))
+  ctx.on('agent/disposed', ({ agent }) => unbind(agent))
+  ctx.on('session/event', (session, event) => {
+    if (event.type !== 'agent-preset/selected') return
+    const agent = ctx.agents.get(session.id)
+    if (agent) bindSafely(agent)
+  })
+  ctx.effect(() => () => {
+    for (const agent of bound.keys()) unbind(agent)
+  })
+  for (const agent of ctx.agents.list()) await bind(agent).catch(error => ctx.logger.warn('Plan binding failed: %s', error.message))
 }

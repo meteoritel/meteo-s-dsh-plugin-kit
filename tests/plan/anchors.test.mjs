@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseMarkdown, reanchor } from '../../components/plan/client/anchors.js'
-import { anchorAt } from '../../components/plan/protocol.js'
+import { parseMarkdown } from '../../components/plan/client/anchors.js'
+import { anchorAt, reanchor } from '../../components/plan/protocol.js'
 
 function runs(source) {
   const result = []

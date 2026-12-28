@@ -41,17 +41,7 @@ export const styles = `
 .meteo-plan small { color: var(--dsw-alias-label-secondary) }
 .meteo-plan [role='alert'] { color: var(--dsw-alias-state-warn-primary) }
 
-.mp-notice {
-  margin: 0 0 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--mp-line);
-  border-radius: 8px;
-  color: var(--dsw-alias-label-secondary);
-  background: var(--mp-tint);
-}
-
-.mp-bubble-row { display: flex; padding: 0 2px 8px }
-.mp-bubble {
+.meteo-plan .mp-bubble {
   display: inline-flex;
   align-items: center;
   padding: 3px 10px;
@@ -73,22 +63,22 @@ export const styles = `
 
 .mp-card-header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px 11px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--mp-line);
 }
 
-.mp-card-heading { min-width: 0 }
-.mp-kicker {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-  letter-spacing: .04em;
-}
-.mp-card-title {
+.mp-md, .mp-phase { padding: 3px 6px; color: var(--dsw-alias-brand-primary); background: var(--mp-tint); font-size: 12px; border-radius: 5px }
+.mp-md { margin-inline-end: 8px; font-family: var(--mp-mono) }
+.mp-path { min-width: 0; max-width: 100%; user-select: text }
+.meteo-plan summary { cursor: pointer }
+.meteo-plan .mp-card-title {
+  min-width: 0;
+  flex: 1 1 120px;
+  text-align: start;
+  padding: 4px;
   overflow: hidden;
   margin: 0;
   font-size: 15px;
@@ -97,53 +87,32 @@ export const styles = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mp-collapse {
-  flex: 0 0 auto;
-  padding: 4px 8px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-}
-
 .mp-status-line {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 7px;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--mp-line);
+  padding: 5px 12px;
   color: var(--dsw-alias-label-secondary);
   font-size: 11px;
 }
-.mp-status-dot {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--dsw-alias-brand-primary);
-}
-.mp-status-divider { opacity: .55 }
-.mp-card-content { padding: 0 16px 14px }
-
-.mp-previous-select {
+.mp-tab {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
   gap: 8px;
-  padding: 12px 0 2px;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
 }
-.mp-previous-select select {
-  min-width: 0;
-  flex: 1;
-  border: 1px solid var(--mp-line);
-  border-radius: 7px;
-  padding: 6px 8px;
-  background: var(--dsw-alias-bg-base);
-}
-.mp-document { min-width: 0; padding-top: 12px }
+.mp-tab > :not(.mp-viewer) { flex: none }
+.mp-tab > .mp-card-header { padding: 0 0 8px }
+.mp-tab details pre { white-space: pre-wrap }
+.mp-comments { max-height: 33%; overflow: auto; flex: none; margin-top: 8px }
+.mp-comments .mp-comment { margin-top: 6px }
 
 /* Reader */
-.mp-viewer { position: relative; min-width: 0 }
+.mp-viewer { display: flex; flex-direction: column; position: relative; flex: 1 0 250px; min-width: 0; min-height: 0 }
 .mp-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -205,7 +174,8 @@ export const styles = `
 .mp-toolbar-hint { overflow: hidden; color: var(--dsw-alias-label-secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap }
 
 .mp-paper {
-  max-height: 50dvh;
+  flex: 1 1 auto;
+  min-height: 110px;
   overflow: auto;
   padding: 18px 22px;
   border: 1px solid var(--mp-line);
@@ -332,7 +302,6 @@ export const styles = `
   width: min(320px, calc(100% - 8px));
   pointer-events: none;
 }
-.mp-comment-float-dock { top: 48px; right: 12px; width: min(320px, calc(100% - 24px)) }
 .mp-comment {
   min-width: 0;
   padding: 8px 10px;
@@ -387,6 +356,8 @@ export const styles = `
 
 /* Selection and feedback controls */
 .mp-selection {
+  max-height: 35%;
+  overflow: auto;
   margin-top: 10px;
   padding: 9px 11px;
   border: 1px solid var(--mp-line-strong);
@@ -407,21 +378,9 @@ export const styles = `
   padding: 8px 9px;
   background: var(--dsw-alias-bg-base);
 }
-.mp-inline-notice, .mp-error, .mp-privacy { margin: 8px 0 0; font-size: 11px }
-.mp-privacy { color: var(--dsw-alias-label-secondary) }
-.mp-actions {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--mp-line);
-  background: color-mix(in srgb, var(--dsw-alias-bg-base) 92%, var(--dsw-alias-label-secondary) 8%);
-}
 .mp-button { min-height: 30px; padding: 6px 10px; font-size: 12px }
-.mp-button-quiet { color: var(--dsw-alias-label-secondary) }
 .mp-button-secondary { border: 1px solid var(--mp-line-strong) !important }
-.mp-button-primary { margin-inline-start: auto; border: 1px solid var(--dsw-alias-brand-primary) !important; color: var(--dsw-alias-brand-primary) }
-.mp-delivery-status { margin: 0; padding: 0 16px 10px; color: var(--dsw-alias-label-secondary); font-size: 11px }
+.meteo-plan .mp-button-primary { border: 1px solid var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); background: var(--mp-tint) }
 
 /* Source view */
 .mp-source { font-family: var(--mp-mono); font-size: 12.5px; line-height: 1.6 }
@@ -448,11 +407,8 @@ export const styles = `
 .mp-source mark { color: inherit; background: var(--mp-mark); border-radius: 2px }
 
 @media (max-width: 520px) {
-  .mp-card-header, .mp-card-content, .mp-actions { padding-inline: 12px }
   .mp-paper { padding: 14px 16px }
   .mp-toolbar-hint { display: none }
-  .mp-actions { flex-wrap: wrap }
-  .mp-button-primary { margin-inline-start: 0 }
 }
 
 @media (hover: none) {

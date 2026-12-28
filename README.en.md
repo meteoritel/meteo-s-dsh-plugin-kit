@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-`dsh-meteo-plugin-kit` is a DeepSeek Harness (DSH) bundle for Coreutils Bash on Windows, PTC tool fixes, session persona prompts, and [Markdown plan review](#plan-review). The components share one manifest and patch. Enhanced plan review is enabled by default in the `standard`, `cordis`, and `ptc` presets.
+`dsh-meteo-plugin-kit` is a DeepSeek Harness (DSH) bundle for Coreutils Bash on Windows, PTC tool fixes, session persona prompts, and [Markdown plan file review](#plan-review). The components share one manifest and patch. Enhanced plan review is enabled by default in the `standard`, `cordis`, and `ptc` presets.
 
 ## Architecture
 
@@ -11,7 +11,7 @@
 | Coreutils Bash terminal | Resolves Git Bash, MSYS2, and Microsoft Coreutils; provides a one-shot sandbox executor and a persistent terminal backend; injects Bash into supported presets while keeping official PowerShell available. | `dsh-meteo-plugin-kit/bash/executor`, `dsh-meteo-plugin-kit/bash/terminal` |
 | PTC tool fix | Normalizes external JSON Schema definitions so PTC argument types do not degrade to `unknown`. Adds literal text search to `grep` in the `ptc` preset. | `dsh-meteo-plugin-kit/ptc`, `dsh-meteo-plugin-kit/ptc/search` |
 | Persona prompts | Manages persona files, session settings, commands, system prompt overrides, and the model-menu pane. | `dsh-meteo-plugin-kit/persona` |
-| Plan review | Lets you read and annotate a live plan in the root session and check feedback delivery and decisions by revision. | `dsh-meteo-plugin-kit/plan` |
+| Plan file review | Saves a session plan as an editable Markdown file on the Host, with a bottom card, a right-side review tab, comments, and execution of a fixed approved snapshot. | `dsh-meteo-plugin-kit/plan`, `dsh-meteo-plugin-kit/plan/api` |
 
 ```text
 dsh-meteo-plugin-kit/
@@ -23,55 +23,61 @@ dsh-meteo-plugin-kit/
 │   ├── bash/                    executor, terminal backend, runtime resolution, and display text
 │   ├── ptc/                     schema normalization, search adapter, and display text
 │   ├── persona/                 Host, Client anchor, persona pane, and built-in persona
-│   └── plan/                    review protocol, Host, session projection, reader, and local drafts
+│   └── plan/                    plan storage, session projection, action endpoint, review UI, and client state
 ├── tests/                       component behavior and assembly contracts
 ├── locale/                      plugin library display title and description
 └── scripts/                     runtime probes and development helpers
 ```
 
-`cordis.patch.yml` is the only assembly layer. Bash mounts in preset-local Shell isolation groups. Plan mounts immediately after the native controller in each isolated `planning` group. PTC schema normalization and Persona mount at the root. The search adapter mounts only in the `ptc` preset.
+`cordis.patch.yml` is the only assembly layer. Bash mounts in preset-local Shell isolation groups. Plan mounts after the native controller in each isolated `planning` group, while `meteo-plan-api` provides the authenticated action endpoint at the root. PTC schema normalization and Persona mount at the root. The search adapter mounts only in the `ptc` preset.
 
-Components do not import one another. Bash registers executors and tools through DSH, PTC adjusts definitions through the shared tool registry, and Persona registers prompt sections on Agent scopes. PTC may normalize a `bash` tool definition, but that data flows through the DSH registry rather than a module dependency.
+Components do not import one another. Bash registers executors and tools through DSH, PTC adjusts definitions through the shared tool registry, Persona registers prompt sections on Agent scopes, and Plan works through session projections, the tool registry, the plan-mode controller, and an authenticated Web route. PTC may normalize a `bash` tool definition, but that data flows through the DSH registry rather than a module dependency.
 
 DSH discovers the Client artifact through the active bare-package row. The root entry `components/persona/anchor.js` mounts with `group: true` and an empty `config` and carries no business logic. `dsh-meteo-plugin-kit/client` resolves to `dist/client.js`. Its single factory registers Persona and Plan using the host's React. The Persona Host plugin mounts separately on the `meteo-persona` row.
 
 Root `locale/*.json` files provide the bundle title and description. Module `locale` subpaths export bilingual metadata; `./plan/locale/*.json` also contains review UI text. The plugin detail page lists only top-level inserted rows, not the preset-local review switch.
 
 <a id="plan-review"></a>
-## Markdown plan review
+## Markdown plan file review
 
 ### Switch or revert per preset
 
-`meteo-plan` mounts with `mode: enhanced` by default in `preset-standard`, `preset-cordis`, and `preset-ptc`. To turn off enhanced review for one preset, find the `planning` group under `config.plugins` in [cordis.patch.yml](cordis.patch.yml). In its `config` list, locate `meteo-plan` immediately after the native `plan-mode` row and **change only that preset's `config.mode` from `enhanced` to `native`**. This is the nested row when enabled, not a standalone patch:
+`meteo-plan` mounts with `mode: enhanced` by default in `preset-standard`, `preset-cordis`, and `preset-ptc`. To turn off enhanced review for one preset, find the `planning` group under `config.plugins` in [cordis.patch.yml](cordis.patch.yml), then change that preset's `config.mode` from `enhanced` to `native`. The enabled row has this shape and is not a standalone patch:
 
 ```yaml
 - id: meteo-plan
   name: dsh-meteo-plugin-kit/plan
   config:
     mode: enhanced
-    toolPolicy: prompt
-    approveWithComments: true
 ```
 
 - This is a Host preset setting, not a browser toggle. A preset override replaces the entire `config`. Preserve the other plugins, native controller, isolation group, and YAML anchors. Neither `minimal` nor `chat` mounts this component.
-- Finish or explicitly cancel pending reviews before switching. Apply the complete updated bundle configuration in DSH, then **start a new session** with the target preset. Existing sessions can retain the previous revision. To revert, set `native` and verify the original single question in a new session. Reverting preserves history and local drafts and does not retract sent feedback.
-- `toolPolicy: prompt` keeps the native prompt guidance; it does not enforce a read-only sandbox. `restricted` prevents component activation. `approveWithComments` controls whether approval may include execution notes and is enabled by default.
+- `mode: enhanced` keeps the native `plan-mode` controller for plan-mode events, commands, and idle exit, while the enhanced implementation overrides the `plan:policy` prompt, hides `exit_plan_mode`, and provides file tools, the `meteoPlanFile` session projection, the authenticated action endpoint, and the client card and sidebar tab. `mode: native` registers none of those enhanced capabilities and keeps the native `exit_plan_mode` single-question blocking review and native plan card. To revert, set `native`, apply the complete bundle configuration in DSH, and start a new session with the target preset to verify native review. Existing sessions keep their logs and sent feedback; native mode does not read enhanced plan files.
+- `enhanced` hides the native exit tool through an Agent-scoped tool restriction and instructs the model to edit only through `plan_file_write` and `plan_file_edit`. General workspace file tools remain governed by DSH sandbox and permission rules; enhanced planning is not a global enforced read-only mode.
 
-### Review and give feedback
+### Plan files, editing, and submission
 
-1. Start planning with `/plan <task>` or `/计划`. Commands, attachments, the plan indicator, and permission prompts remain native. The enhanced card handles only a matching live request in a root session where you can answer. `/plan off` exits manually or cancels a pending change; it never approves a plan.
-2. **Preview** renders GitHub Flavored Markdown headings, lists, task lists, tables, blockquotes, code blocks, strikethrough, links, and images, and rejects unsafe link protocols. **Source** keeps line numbers and monospace layout. Select text, or switch to **Source** and choose lines, check the excerpt, then add a comment. Comments appear as floating bubbles over the plan without taking space below paragraphs. Click a highlighted range to open its bubble and edit, delete, or jump to the source; press Escape or the close button to dismiss it. Confirm before copying comments from an older draft; select a new range manually if the match is ambiguous. **Quote in input** only inserts text into the regular draft. It does not send anything or submit feedback.
-3. For a small change, add comments or an overall note and choose **Approve and execute with note**. The plan is already approved; the note enters the next model context so it incorporates those execution adjustments directly while implementing the plan, without creating or editing a separate plan file or requesting another plan approval. Fill in or delete empty comments. Each batch allows up to 32 comments, 2,000 UTF-16 units per comment or instruction, and 48 KiB of UTF-8 for the feedback field including anchors. Shorten oversized feedback; it is never truncated.
-4. When the plan itself needs review, choose **Send feedback and rewrite** or **Send back for rewrite**; the model must submit a new plan for approval. With no feedback, choose **Approve and execute**. **Cancel review** never approves. Collapsing the plan does not cancel. Only the native controller commits the exit; neither a disappearing card nor an answer acknowledgement proves that plan mode ended.
-5. While a plan review is open, a bubble above the review card shows the live comment count, and the card's status line shows whether feedback was queued or admitted and the current session mode. Submitting or cancelling removes both the card and the bubble; no review history area remains. A revision in `ptc` raises `PLAN_REVISION_REQUESTED`. If the outer program does not catch it, the program fails; confirm the outcome from the model output rather than resending.
+1. Start planning with `/plan <task>` or `/计划`. The model uses `plan_file_write` (initially `expectedRevision: null`; later replacements require the current revision), `plan_file_edit` (unique, non-overlapping atomic replacements against one baseline), `plan_file_read`, and `plan_file_submit` on one Markdown file stored by the Host. Tools never accept paths or filenames; the Host maps the current session and `planId` to a file.
+2. Plan files live under `<DSH_HOME>/data/dsh-meteo-plugin-kit/plans/<sessionId>/<planId>/`, defaulting to `~/.dsh/data/dsh-meteo-plugin-kit/plans/` and following `DSH_HOME`. `plan.md` is the editable body; `plan.meta.json` is a rebuildable title/revision cache; `plan.comments.json` stores comments and overall instructions; `pins/<revision>.md` stores the immutable approved snapshot. The body is normalized to LF, `revision` is the SHA-256 of the normalized content, and the body limit is 256 KiB. Writes stage a temporary file in the same directory, recheck the base revision before commit, and then atomically replace the target.
+3. Submission requires a non-empty `#` heading and a matching current disk revision. `plan_file_submit` only seals the current version and ends the turn; it does not approve the plan. After the Agent becomes idle, the native plan-mode controller exits plan mode and the card enters pending approval. A nested PTC submission takes effect only when the outer `run_code` program succeeds; later tool calls in the same program after submission are blocked, and failed or uncaught submissions never produce a pending approval.
+4. Missing or unreadable files, invalid UTF-8, oversized content, stale base revisions, and corrupt comment files or approval pins return explicit errors. The Host serializes plan operations per session with an in-process lock. External editors do not participate in that lock: the Host re-reads the revision before commit and disk before actions, so changes already made are detected, but an external process cannot be prevented from writing between the final recheck and rename.
 
-Feedback enters the next step through `agent.inject()` with the source `{ kind: 'meteo-plan', form: 'notice', summary }`. The transcript renders it as an expandable native context notice whose collapsed line summarizes the decision and item count instead of showing a plain user message. The model receives a JSON-only payload (`v: 2`, `type: 'plan-review-feedback'`) containing the decision, the `directive`, request and revision identifiers, comments, and the overall instruction. Comments carry only their body, excerpt, and range; surrounding context and authority fields are not sent. In `enhanced` mode, the component also registers a `meteo-plan:policy` `systemPrompt` section once a root session enters plan mode to explain the GFM review card and `v: 2` feedback semantics.
+### Review, comments, and decisions
 
-### Drafts and privacy
+1. During pending approval, a card appears in the root session's bottom input dock with the plan title, phase, and a copyable Host path. Clicking it opens the right-side review tab, reusing the same tab if already open. The card and tab share one client store. The tab provides a GFM preview, a source-line view, a comment list, and floating bubbles; previews reject unsafe link protocols and source mode supports line selection. Clicking a bubble or highlighted text focuses its comment input.
+2. Select text or source lines, check the excerpt, and add comments; the Host saves them to `plan.comments.json` by sidecar version. A batch allows up to 32 comments, 2,000 UTF-16 units per comment or overall instruction, and 48 KiB of UTF-8 including anchors. Blank comments, duplicate comment IDs, and unknown orphan records are rejected. When an external edit changes the text, the Host relocates comments by unique quote or exact context; changed or ambiguous quotes become orphans that keep their original quote and body. Orphans must be rebound to a current selection or deleted before explicit approval or revision. Implicit approval still includes orphaned comments and marks their status.
+3. Unsaved comments, instructions, and excerpts exist only in current-page memory; they are lost when all review components unmount or the page reloads. Saves are serialized with a debounce for text and immediately for comment add/remove, and execution or revision is blocked while edits are unsaved. A 409 save conflict keeps the local draft; when the disk revision changed, the draft comments are relocated onto the newer text for comparison and require explicit overwrite or discard. Overwrite saves with the latest sidecar version under CAS. Failed or uncertain deliveries keep the draft and never count as Host-saved feedback.
+4. While pending and idle, the owner can choose Execute or Request revision. Decision attempts in the same page reuse a stable `requestId` on retry, and duplicate requests return the same result. No action runs while the Agent is running, when the plan or sidecar version changed, while a draft exists, or when the file is unreadable. Plain user text during pending approval triggers implicit approval: in `agent/pre-step` the Host reads and pins the latest disk body and Host-saved feedback, then inserts a structured approval notice before the original user message for the next step. The original user text, attachments, and later messages are preserved. Only ordinary user messages with non-empty text trigger this; command records, plugin or plan-mode notices, attachment-only messages, subagent messages, and automatic exit notices do not. When a button request races plain text, an explicit request while the Agent is running is rejected and an already queued explicit decision is deduplicated by the projection.
+5. Execute or implicit approval first reads the current disk version under the plan lock and writes `pins/<revision>.md`, then queues the decision through `agent.steer` to wake the Agent; the projection enters executing only after the decision is actually admitted to the session log. During execution `plan_file_read` returns the fixed snapshot and write, edit, and submit tools are unavailable. Later external edits to `plan.md` do not change execution content, and the UI warns that disk diverged from the approved snapshot. The execution turn ending for any reason becomes execution ended, not execution succeeded.
+6. Request revision re-enters plan mode and queues a revision decision, with saved comments and overall feedback or with a generic rewrite instruction when none was given. After admission the projection enters revising; the model reads the latest file, incrementally edits the same artifact, and resubmits for approval. The previous batch is archived and no longer appears as active comments on the new version. Manually re-entering plan mode from pending approval withdraws pending status and continues editing the same file; manual `/plan off` enters withdrawn and never approves. After execution ends or a new planning cycle replaces the old one, entering plan mode creates a new `planId` and keeps the old directory read-only.
 
-Unsent comments, excerpts, and instructions stay local. When ownership is known, IndexedDB partitions drafts by page origin, owner, working directory, and session, then identifies versions by call and content digest. Recovery requires the same browser profile and partition. Drafts do not sync across devices or session forks. Clearing site data removes them. With unknown ownership, edits last only for the current delivery on this page. If storage fails, new edits stay on this page only. Both cases pause approval but still allow revision or cancellation.
+### Privacy and export
 
-Sent feedback and excerpts are visible to session readers and enter model context on admission. Submission freezes a batch. Only unchanged edits from that batch are cleared when the revision, request, batch, digest, queued message, admission, and approval or revision result match and any outer PTC program succeeds. Reconnection never resends feedback. If another client answers first, edits conflict, or confirmation is missing, unconfirmed local drafts stay on this machine but are not shown in the interface.
+Plan bodies, comments, metadata, and approved snapshots stay in the Host's DSH data directory rather than the workspace tree or Git status. Session logs still record model tool arguments and results, including `plan_file_write` bodies and `plan_file_edit` replacement text. Sent comments, overall instructions, and decision notices are written to the session log, visible to session readers, and enter model context on admission. Unsaved local drafts stay only in current-page memory and do not sync across devices, reopened tabs, or session forks. Plan directories are not included in ordinary session export or deletion and do not sync to another machine; move the Host plan directory along with a session when migrating it. The enhanced client no longer registers the old composer takeover and does not migrate old IndexedDB drafts.
+
+### Manual acceptance
+
+After installing and applying the update, start a new session with the target preset and run `/plan`. Check that the model writes the same plan file, edits it repeatedly, and a bottom card appears after submission. Open the right-side tab from the card, add a comment, and confirm the card count. Edit the Host path in an external editor and refresh to check the body update and comment relocation. Also check plain-text and button races during pending approval, revision, external edits after approval, and native single-question review with `mode: native`. Verify real model turns, Gateway behavior, full UI interaction, and restart recovery against these paths after installation.
 
 ## Bash tool
 
@@ -265,7 +271,7 @@ The bundle declares `dsh.bundle.patch` in `package.json`. Choose an installation
 
 Installation affects the entire profile. Enhanced review is on by default. `plugin_manager` operations require `danger-full-access` or per-call approval. Do not enable this bundle alongside an older copy under a different name; it would register components twice.
 
-A local directory uses pnpm `link:`. GitHub and Git URL installs are copies. DSH supplies the host peers. Check the plugin manager's application result and warnings and follow its instructions. Adding an already installed spec again does not apply updates. Changes to a linked patch require DSH to recompose the configuration. Check `/plan` and the persona menu in a new session with the target preset.
+A local directory uses pnpm `link:`. GitHub and Git URL installs are copies. DSH supplies the host peers. Check the plugin manager's application result and warnings and follow its instructions. Adding an already installed spec again does not apply updates. Changes to a linked patch require DSH to recompose the configuration. In a new session with the target preset, check the plan file card, review tab, and persona menu.
 
 Verify Bash in a session that offers it:
 
@@ -308,7 +314,7 @@ Bash commands use Bash syntax and Git Bash/MSYS2 path conventions. Microsoft Cor
 
 ## Compatibility
 
-`package.json` declares `engines.dsh: ^0.4.0-rc.1`, Cordis `~4.3.0`, and `^0.4.0-rc.1` for the Plan, LLM, and UserQuestions host peers. Enhanced review targets the Web Client in DSH Desktop `0.4.0-rc.1`. It reads that controller's internal `exitTool` registry to verify tool identity and keeps native review if identity cannot be established. The declared ranges do not imply testing on every version.
+`package.json` declares `engines.dsh: ^0.4.0-rc.1` and Cordis `~4.3.0`; the Plan, LLM, Scope, tools, and Shell host peer ranges are listed in that manifest. Enhanced review targets the Web Client in DSH Desktop `0.4.0-rc.1` and uses the native `planMode` controller, scoped tool restrictions, `sessionProjections`, `agent/pre-step`, `agent/status`, and an authenticated `webServer` route. The declared ranges do not imply testing on every version.
 
 Preset overrides replace the complete preset `config`, changing Shell rows, plan review, and the `tool-fs-search` row in `ptc`. Preset `order` tracks the shipped roster (standard 1, chat 2, ptc 3, minimal 4, cordis 5), and `chat` remains untouched. Update [cordis.patch.yml](cordis.patch.yml) when DSH changes its preset structure.
 
@@ -320,8 +326,8 @@ Implementations and tests are grouped by component. Run `npm test` and `npm pack
 - `tests/ptc/schema.test.mjs`, `tests/ptc/grep.test.mjs` — external JSON Schema normalization, literal escaping, mutually exclusive arguments, and regex compatibility.
 - `tests/ptc/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs` in DSH Desktop Bash to test `run_code` with real ripgrep in isolation, without changing the profile.
 - `tests/persona/persona.test.mjs` — persona parsing, directory override and hot reload, command and projection folding, Agent-scoped override lifecycle, plugin wiring, and watcher cleanup.
-- `tests/plan/*.test.mjs` — two-question protocol, Markdown source mapping, GFM render structure, stale deliveries, draft isolation, and receipt projection.
-- `tests/plan/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/plan/runtime-smoke.mjs` in DSH Desktop Bash. Isolated Cordis contexts exercise `standard`, `cordis`, and `ptc` with the host controller and tool pipeline but stand-ins for agents, sessions, and answer providers. Verify the actual Gateway, multi-client access, UI, and preset switching separately after installation.
+- `tests/plan/*.test.mjs` — atomic plan and comment persistence, revisions and session locks, fork-copy isolation, source anchors and relocation, GFM rendering and bubble interaction, `meteoPlanFile` projection (log round-trips, inbox claim/cancel, PTC outer results, manual enter/exit, and new cycles), and the shared client store (delayed saves, concurrent input, 409 reanchoring, stable `requestId`, stale responses, and release).
+- `tests/plan/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/plan/runtime-smoke.mjs` in DSH Desktop Bash. Isolated Cordis contexts exercise `standard`, `cordis`, and `ptc` with the host controller and tool pipeline: native/enhanced tool and prompt isolation, sequential write/edit/submit in one program, failed exit retry, HTTP review and idempotency, stale revisions and snapshots after external edits, implicit-approval boundaries, orphan comments, button and text races, and `steer` failure recovery. Agents, sessions, projection registration, HTTP transport, and recovery use test stand-ins. Verify the actual Gateway, multi-client access, full UI, and restart recovery separately after installation.
 - `tests/assembly/bundle.test.mjs`, `tests/assembly/patch.test.mjs` — package manifest, public entries, component import boundaries, Client contract, display resources, and patch structure.
 - `scripts/probe.mjs` — probes Bash and Coreutils under a controlled PATH.
 - `scripts/load-installed.mjs` — loads the Bash executor entry from an installed profile using `DSH_PROFILE_DIR`.

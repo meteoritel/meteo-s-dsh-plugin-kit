@@ -4,23 +4,6 @@ import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { decodeNamedCharacterReference } from 'decode-named-character-reference'
 import { anchorAt } from '../protocol.js'
 
-export function reanchor(comment, source) {
-  const { quote, prefix, suffix } = comment
-  if (!quote) return null
-  let unique = -1
-  let contextual = -1
-  let count = 0
-  for (let pos = source.indexOf(quote); pos !== -1; pos = source.indexOf(quote, pos + 1)) {
-    unique = pos
-    count++
-    if (!source.slice(0, pos).endsWith(prefix) || !source.startsWith(suffix, pos + quote.length)) continue
-    if (contextual !== -1) return null
-    contextual = pos
-  }
-  const start = count === 1 ? unique : contextual
-  return start === -1 ? null : anchorAt(source, start, start + quote.length)
-}
-
 function entityValue(name) {
   if (!name.startsWith('#')) return decodeNamedCharacterReference(name)
   const hex = name[1].toLowerCase() === 'x'

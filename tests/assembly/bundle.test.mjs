@@ -20,6 +20,8 @@ test('manifest keeps one package with explicit component entries', () => {
     './persona': './components/persona/index.js',
     './client': './dist/client.js',
     './plan': './components/plan/index.js',
+    './plan/api': './components/plan/http.js',
+    './plan/api/locale/*.json': './components/plan/locale/*.json',
     './plan/locale/*.json': './components/plan/locale/*.json',
     './ptc': './components/ptc/index.js',
     './ptc/search': './components/ptc/search.js',
@@ -40,8 +42,7 @@ test('manifest keeps one package with explicit component entries', () => {
   assert.equal(pkg.dsh.client.immediately, true)
   assert.deepEqual(pkg.dsh.client.inject, ['@deepseek-ai/dsh-client-ui-model-selection'])
   assert.ok(pkg.dependencies.zod)
-  assert.ok(pkg.dependencies['@noble/hashes'])
-  for (const peer of ['dsh-llm', 'dsh-plan-mode', 'dsh-user-questions', 'dsh-tools']) {
+  for (const peer of ['dsh-llm', 'dsh-scope', 'dsh-tools']) {
     assert.ok(pkg.peerDependencies[`@deepseek-ai/${peer}`])
   }
   for (const file of ['components/plan/*.js', 'components/plan/client/*.js', 'components/plan/locale/*.json', 'dist/client.js']) {
@@ -75,7 +76,7 @@ test('runtime modules pass syntax checks', () => {
     'components/persona/catalog.js',
     'components/persona/state.js',
     'components/persona/client.js',
-    'components/plan/index.js', 'components/plan/prompt.js', 'components/plan/protocol.js', 'components/plan/review.js', 'components/plan/projection.js',
+    ...fs.readdirSync(path.join(root, 'components/plan')).filter(name => name.endsWith('.js')).map(name => `components/plan/${name}`),
     'dist/client.js',
   ]
   for (const rel of files) {
@@ -153,7 +154,13 @@ function loadClientRunCommand(execute) {
 
   let paneRegistration
   const slots = new Map()
+  let tab
   plugin.apply({
+    inject(keys, install) {
+      assert.deepEqual([...keys], ['sidebarRightTabs', 'sidebarRight'])
+      install(this)
+    },
+    sidebarRightTabs: { register(definition) { tab = definition } },
     on(event, callback) {
       assert.equal(event, 'connection/reset')
       assert.equal(typeof callback, 'function')
@@ -162,6 +169,7 @@ function loadClientRunCommand(execute) {
       callback()
     },
     locale: {
+      bind() { return key => key },
       register() {
         return () => {}
       },
@@ -184,10 +192,10 @@ function loadClientRunCommand(execute) {
     },
   })
 
-  const composer = slots.get('conversation.composer')
-  assert.equal(composer.priority, -0.5)
-  assert.equal(composer.select({}), null)
-  assert.equal(slots.has('conversation.input.dock'), false)
+  assert.equal(slots.has('conversation.composer'), false)
+  assert.equal(slots.get('conversation.input.dock').id, 'dsh-meteo-plugin-kit:plan')
+  assert.equal(tab.kind, 'meteo-plan-file')
+  assert.equal(slots.get('sidebar.right.pane.tab').key, tab.id)
   assert.equal(slots.has('conversation.plan-review.actions'), false)
   return paneRegistration.inject('session-test').runCommand
 }
@@ -274,13 +282,13 @@ test('display metadata names each visible function in plain language', () => {
   }
 })
 
-test('plan dictionaries match and include reader and composer labels', () => {
+test('plan dictionaries match and include reader and dock labels', () => {
   const zh = JSON.parse(read('components/plan/locale/zh.json'))
   const en = JSON.parse(read('components/plan/locale/en.json'))
   assert.deepEqual(Object.keys(zh.ui).sort(), Object.keys(en.ui).sort())
   for (const { meta, ui } of [zh, en]) {
-    assert.ok(meta.title && meta.description && ui.approve && ui.send && ui.cancel && ui.rebind && ui.privacy)
-    for (const filename of ['viewer.js', 'composer.js']) {
+    assert.ok(meta.title && meta.description && ui.approve && ui.revise && ui.conflict && ui.rebind && ui.privacy)
+    for (const filename of ['viewer.js', 'card.js']) {
       for (const [, key] of read(`components/plan/client/${filename}`).matchAll(/\b(?:t|button)\('([a-zA-Z]+)'/g)) assert.ok(ui[key], key)
     }
   }

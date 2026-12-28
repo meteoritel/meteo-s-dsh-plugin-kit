@@ -42,9 +42,8 @@ function html(element) {
 }
 
 const Viewer = createViewer(React)
-const ref = { sessionId: 's', callId: 'c', revision: '0'.repeat(64) }
 const render = (source, comments = []) => html(Viewer({
-  source, planRef: ref, comments, onChange() {}, onQuote: () => true, t: key => key, readOnly: false,
+  source, comments, onChange() {}, onQuote: () => true, t: key => key, readOnly: false,
 }))
 
 function find(element, predicate) {
@@ -117,7 +116,7 @@ test('commented ranges stay marked inside rendered inline text', () => {
   const source = '# Title\n\nHello world\n'
   const start = source.indexOf('world')
   const anchor = anchorAt(source, start, start + 5)
-  const output = render(source, [{ id: 'c1', ref, ...anchor, body: 'Keep this word' }])
+  const output = render(source, [{ id: 'c1', status: 'open', ...anchor, body: 'Keep this word' }])
   assert.match(output, /<mark title="Keep this word" class="mp-comment-mark">world<\/mark>/)
   assert.doesNotMatch(output, /mp-comment-float|mp-inline-comments/)
 })
@@ -127,7 +126,7 @@ test('clicking a highlight opens one floating comment bubble that closes without
   const start = source.indexOf('world')
   const anchor = anchorAt(source, start, start + 5)
   const view = mountViewer({
-    source, planRef: ref, comments: [{ id: 'c1', ref, ...anchor, body: 'Keep this word' }],
+    source, comments: [{ id: 'c1', status: 'open', ...anchor, body: 'Keep this word' }],
     onChange() {}, onQuote: () => true, t: key => key, readOnly: false,
   })
   assert.doesNotMatch(view.html(), /mp-comment-float|mp-comment-bubble|mp-inline-comments/)

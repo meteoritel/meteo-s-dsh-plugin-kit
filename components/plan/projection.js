@@ -1,139 +1,161 @@
 import { z } from 'zod'
-import { digest, parseFeedback, planRef, RECEIPT_PREFIX, refSchema, requestSchema, sameRef } from './protocol.js'
+import { feedbackSchema, revisionSchema } from './comments.js'
+import { DECISION_SOURCE } from './protocol.js'
 
-const delivery = {
-  decision: z.enum(['approve', 'revise']).optional(), batchId: z.uuidv4(), messageId: z.string().min(1),
-  feedbackDigest: z.string().regex(/^[a-f0-9]{64}$/),
-}
-const identity = { requestId: requestSchema, ref: refSchema }
-const receipt = z.union([
-  z.strictObject({ ...identity, outcome: z.enum(['approved', 'revision', 'dismissed']) }),
-  z.strictObject({ ...identity, ...delivery, outcome: z.enum(['approved', 'revision']) }),
-])
-const reviewSchema = z.strictObject({
-  ref: refSchema, seq: z.int(), rootCallId: z.string().optional(), parentCallId: z.string().optional(),
-  outcome: z.enum(['submitted', 'approved', 'revision', 'dismissed', 'unconfirmed', 'failed']),
-  requestId: requestSchema.optional(), ...z.object(delivery).partial().shape,
-  queued: z.boolean(), admitted: z.boolean(), outerPending: z.boolean(),
+const receipt = z.strictObject({
+  planId: z.uuidv4(), sessionId: z.string().regex(/^[\w-]+$/), revision: revisionSchema, title: z.string(),
+  operation: z.enum(['plan_file_write', 'plan_file_edit', 'plan_file_submit']),
 })
-const viewSchema = z.strictObject({ active: z.boolean(), reviews: z.array(reviewSchema) })
+const decisionSchema = feedbackSchema.extend({
+  type: z.literal('plan-file-decision'), decision: z.enum(['approve', 'revise']),
+  requestId: z.uuidv4(), planId: z.uuidv4(), revision: revisionSchema, version: z.int().nonnegative(),
+  directive: z.string(), implicit: z.boolean(),
+})
+const viewSchema = z.strictObject({
+  phase: z.enum(['drafting', 'pending_approval', 'revision_requested', 'approved_executing', 'execution_ended', 'withdrawn']),
+  planId: z.uuidv4().nullable(), title: z.string(), revision: revisionSchema.nullable(),
+  queued: z.uuidv4().nullable(), submitted: z.boolean(), exitReady: z.boolean(),
+})
 const stateSchema = z.strictObject({
-  sessionId: z.string(), preset: z.string().nullable(), epoch: z.int(), turn: z.int().nullable(),
-  entered: z.boolean(),
-  view: viewSchema, calls: z.array(z.strictObject({ seq: z.int(), rawDigest: z.string(), turn: z.int().nullable() })),
-  batches: z.array(z.string()),
+  active: z.boolean(), owner: z.string().nullable(), view: viewSchema,
+  outer: z.string().nullable(), calls: z.array(z.strictObject({ id: z.string(), name: z.string() })),
+  queue: decisionSchema.nullable(), queuedAt: z.strictObject({
+    target: z.enum(['next-step', 'next-turn']), index: z.int().nonnegative(),
+  }).nullable(), history: z.array(decisionSchema),
 })
 
-function replace(state, current, changes) {
-  const reviews = state.view.reviews.map(row => row === current ? { ...row, ...changes } : row)
-  return { ...state, view: { ...state.view, reviews } }
-}
-
-function submit(state, { type, data, seq }) {
-  if (data.name !== 'exit_plan_mode') return state
-  const nested = type !== 'tool/call'
-  const callId = nested ? data.subCallId : data.callId
-  const duplicate = state.view.reviews.find(row => row.ref.callId === callId)
-  if (duplicate) return replace(state, duplicate, { outcome: 'unconfirmed', admitted: false })
-  let args = data.arguments
-  if (!nested) {
-    try { args = JSON.parse(args) } catch { return state }
+function initial() {
+  return {
+    active: false, owner: null, outer: null, calls: [], queue: null, queuedAt: null, history: [],
+    view: { phase: 'withdrawn', planId: null, title: '', revision: null, queued: null, submitted: false, exitReady: false },
   }
-  if (typeof callId !== 'string' || !callId || typeof args?.plan !== 'string' || !/^#\s+\S/.test(args.plan.trim())) return state
-  if (nested && (!data.rootCallId || !data.parentCallId || data.rootCallId === callId)) return state
-  const row = {
-    ref: planRef(state.sessionId, callId, args.plan), seq, outcome: 'submitted',
-    queued: false, admitted: false, outerPending: nested,
-    ...nested && { rootCallId: data.rootCallId, parentCallId: data.parentCallId },
+}
+
+function update(state, changes) {
+  return { ...state, view: { ...state.view, ...changes } }
+}
+
+export function isDraft(view) {
+  return (view.phase === 'drafting' || view.phase === 'revision_requested') && !view.submitted
+}
+
+export function pinned(view) {
+  return view.phase === 'approved_executing' || view.phase === 'execution_ended'
+}
+
+function changeMode(state, active) {
+  if (active === state.active) return state
+  if (active) {
+    const cycle = pinned(state.view) ? initial() : state
+    return update({ ...cycle, active }, { phase: 'drafting', submitted: false, exitReady: false })
   }
-  const call = { seq, rawDigest: digest(args.plan), turn: nested ? state.turn : data.turn }
-  return { ...state, calls: [...state.calls, call], view: { ...state.view, reviews: [...state.view.reviews, row] } }
+  const phase = state.view.exitReady ? 'pending_approval' : 'withdrawn'
+  return update({ ...state, active, outer: null }, { phase, submitted: false, exitReady: false })
 }
 
-function readReceipt(content) {
-  const blocks = content.filter(block => block.type === 'text' && block.text.startsWith(RECEIPT_PREFIX))
-  if (blocks.length !== 1) return null
-  let parsed
-  try { parsed = JSON.parse(blocks[0].text.slice(RECEIPT_PREFIX.length)) } catch { return null }
-  const checked = receipt.safeParse(parsed)
-  return checked.success ? checked.data : null
-}
-
-function matchesDelivery(row, key) {
-  return (row.decision ?? 'revise') === (key.decision ?? 'revise') && row.requestId === key.requestId &&
-    row.batchId === key.batchId && row.messageId === key.messageId &&
-    row.feedbackDigest === key.feedbackDigest && sameRef(row.ref, key.ref)
-}
-
-function settle(state, { type, data }) {
-  const nested = type === 'tool/ptc-dispatch'
+function resultOf(state, event) {
+  const { data } = event
+  const nested = event.type === 'tool/ptc-dispatch'
   const result = nested ? data : data.message
-  const callId = nested ? data.subCallId : result.toolCallId
-  if (!nested && (result.source.kind !== 'tool' || result.source.callId !== callId)) return state
-  const row = state.view.reviews.find(item => item.ref.callId === callId)
-  if (!row) {
-    if (nested || !state.view.reviews.some(item => item.rootCallId === callId)) return state
-    const reviews = state.view.reviews.map(item => {
-      if (item.rootCallId !== callId) return item
-      if (!item.outerPending) return { ...item, outcome: 'unconfirmed' }
-      if (result.isError || item.parentCallId !== callId || item.outcome === 'submitted') {
-        return { ...item, outerPending: false, outcome: 'failed' }
-      }
-      return { ...item, outerPending: false }
-    })
-    return { ...state, view: { ...state.view, reviews } }
+  const id = nested ? data.subCallId : result.toolCallId
+  if (!nested && state.outer === id) {
+    return update({ ...state, outer: null }, { submitted: !result.isError })
   }
-  if (row.outcome !== 'submitted' || Boolean(row.rootCallId) !== nested) return replace(state, row, { outcome: 'unconfirmed' })
-  if (nested && (data.name !== 'exit_plan_mode' || data.rootCallId !== row.rootCallId || data.parentCallId !== row.parentCallId ||
-      typeof data.arguments?.plan !== 'string' || digest(data.arguments.plan) !== state.calls.find(call => call.seq === row.seq).rawDigest)) {
-    return replace(state, row, { outcome: 'unconfirmed' })
-  }
-  const key = readReceipt(result.content)
-  const consistent = key && sameRef(row.ref, key.ref) &&
-    !state.view.reviews.some(other => other !== row && other.requestId === key.requestId) &&
-    (key.outcome === 'revision' ? result.isError && data.error?.code === 'PLAN_REVISION_REQUESTED' : result.isError === false) &&
-    (key.batchId || row.queued ? row.queued && matchesDelivery(row, key) : true)
-  if (!consistent) return replace(state, row, { outcome: result.isError ? 'failed' : 'unconfirmed' })
-  return replace(state, row, key)
+  const call = state.calls.find(item => item.id === id)
+  if (!call) return state
+  const settled = { ...state, calls: state.calls.filter(item => item !== call) }
+  if (result.isError || !state.active || !isDraft(state.view)) return settled
+  const parsed = receipt.safeParse(data.meta?.meteoPlanFile)
+  if (!parsed.success || parsed.data.operation !== call.name || (nested && data.name !== call.name)) return settled
+  const { planId, revision, title, sessionId } = parsed.data
+  if (state.view.planId ? state.view.planId !== planId : call.name !== 'plan_file_write') return settled
+  const submitted = call.name === 'plan_file_submit'
+  const outer = submitted && nested ? data.rootCallId : null
+  return update({ ...settled, owner: sessionId, outer }, { planId, revision, title, submitted })
 }
 
-function trackMessage(state, message, admission) {
-  const key = parseFeedback(message)
-  if (!key) return state
-  const row = state.view.reviews.find(item => sameRef(item.ref, key.ref))
-  if (!row) return state
-  if (admission) {
-    if (!matchesDelivery(row, key) || !row.queued || row.admitted) return state
-    if (row.outcome === 'submitted' || row.outerPending) return replace(state, row, { admitted: true, outcome: 'unconfirmed' })
-    return replace(state, row, { admitted: true })
+export function parseDecision(message) {
+  if (message.source.kind !== DECISION_SOURCE || message.source.form !== 'notice' || message.content.length !== 1) return null
+  const [block] = message.content
+  if (block.type !== 'text') return null
+  let packet
+  try {
+    packet = JSON.parse(block.text)
+  } catch {
+    return null
   }
-  if (row.outcome !== 'submitted' || matchesDelivery(row, key)) return state
-  if (row.queued || state.batches.includes(key.batchId)) return replace(state, row, { outcome: 'unconfirmed' })
-  return { ...replace(state, row, { ...key, queued: true }), batches: [...state.batches, key.batchId] }
+  const parsed = decisionSchema.safeParse(packet)
+  return parsed.success ? parsed.data : null
+}
+
+function clearQueue(state) {
+  return update({ ...state, queue: null, queuedAt: null }, { queued: null })
+}
+
+function track(state, message, admitted, placement = null) {
+  const packet = parseDecision(message)
+  if (!packet || packet.planId !== state.view.planId || state.history.some(item => item.requestId === packet.requestId)) return state
+  const approving = packet.decision === 'approve'
+  if (approving ? state.view.phase !== 'pending_approval' : !state.active) return state
+  if (!admitted) {
+    if (packet.implicit) return state
+    if (state.queue) {
+      if (state.queue.requestId !== packet.requestId || JSON.stringify(state.queue) !== JSON.stringify(packet)) return state
+      return placement ? { ...state, queuedAt: placement } : state
+    }
+    return update({ ...state, queue: packet, queuedAt: placement }, { queued: packet.requestId })
+  }
+  if (packet.implicit) {
+    if (!approving || state.queue) return state
+  } else if (state.queue?.requestId !== packet.requestId || JSON.stringify(packet) !== JSON.stringify(state.queue)) {
+    return state
+  }
+  return update({ ...state, queue: null, queuedAt: null, history: [...state.history, packet] }, {
+    phase: approving ? 'approved_executing' : 'revision_requested', revision: packet.revision, queued: null,
+  })
 }
 
 export const projection = {
-  key: 'meteoPlanReview', stateVersion: 5, stateSchema,
-  init: header => ({ sessionId: header.id, preset: header.agentPreset ?? null, epoch: 0, turn: null,
-    entered: false, calls: [], batches: [], view: { active: false, reviews: [] } }),
+  key: 'meteoPlanFile', stateVersion: 2, stateSchema, init: initial,
   apply(state, event) {
-    const { type, data, seq } = event
+    const { type, data } = event
     switch (type) {
-      case 'turn/start': return { ...state, turn: data.turn }
-      case 'turn/end': return { ...state, turn: null }
-      case 'agent-preset/selected': return { ...state, preset: data.agentPreset, epoch: seq }
-      case 'command/run': return data.name === 'plan' ? { ...state, epoch: seq } : state
-      case 'plan/mode': return { ...state, epoch: seq, entered: state.entered || data.active,
-        view: state.view.active === data.active ? state.view : { ...state.view, active: data.active } }
-      case 'tool/call': case 'tool/ptc-dispatch-start': return submit(state, event)
-      case 'tool/result': case 'tool/ptc-dispatch': return settle(state, event)
-      case 'agent/inbox/spliced': {
-        if (data.target !== 'next-step') return state
-        let updated = state
-        for (const message of data.inserted) updated = trackMessage(updated, message, false)
-        return updated
+      case 'plan/mode': return changeMode(state, data.active)
+      case 'tool/call':
+      case 'tool/ptc-dispatch-start': {
+        if (!state.active || !['plan_file_write', 'plan_file_edit', 'plan_file_submit'].includes(data.name)) return state
+        const id = type === 'tool/call' ? data.callId : data.subCallId
+        return { ...state, calls: [...state.calls, { id, name: data.name }] }
       }
-      case 'user/message': return trackMessage(state, data, true)
+      case 'tool/result':
+      case 'tool/ptc-dispatch': return resultOf(state, event)
+      case 'agent/inbox/spliced': {
+        const { target, start, removedCount = 0, inserted, outcome } = data
+        let next = state
+        if (next.queuedAt?.target === target) {
+          const { index } = next.queuedAt
+          if (index >= start && index < start + removedCount) {
+            next = outcome === 'canceled' ? clearQueue(next) : { ...next, queuedAt: null }
+          } else if (index >= start) {
+            next = { ...next, queuedAt: { target, index: index + inserted.length - removedCount } }
+          }
+        }
+        for (const [offset, message] of inserted.entries()) {
+          next = track(next, message, false, { target, index: start + offset })
+        }
+        return next
+      }
+      case 'user/message': return track(state, data, true)
+      case 'turn/end': {
+        let next = state
+        if (next.queue && !next.queuedAt) next = clearQueue(next)
+        if (next.view.phase === 'approved_executing') return update(next, { phase: 'execution_ended' })
+        if (!next.view.submitted) return next
+        if (next.outer || data.reason.kind !== 'completed') {
+          return update({ ...next, outer: null }, { submitted: false, exitReady: false })
+        }
+        return update(next, { exitReady: true })
+      }
       default: return state
     }
   },

@@ -1,5 +1,5 @@
 import { anchorAt } from '../protocol.js'
-import { locate, parseMarkdown, reanchor } from './anchors.js'
+import { locate, parseMarkdown } from './anchors.js'
 
 const commentableBlocks = new Set(['heading', 'paragraph', 'code', 'thematicBreak', 'table'])
 const safeLink = /^(https?:|mailto:)/i
@@ -34,18 +34,19 @@ function safeSource(value) {
 
 export function createViewer(React) {
   const { createElement: h, useMemo, useRef, useState, useEffect } = React
-  return function Viewer({ source, planRef, comments, onChange, onQuote, t, readOnly, previous = [] }) {
+  return function Viewer({ source, comments, onChange, onQuote, t, readOnly, focusComments }) {
     const tree = useMemo(() => parseMarkdown(source), [source])
     const definitions = useMemo(() => definitionsOf(tree), [tree])
     const lines = useMemo(() => sourceLines(source), [source])
     const runs = useRef(new WeakMap())
     const article = useRef(null)
+    const list = useRef(null)
+    const located = comments.filter(item => item.status !== 'orphan')
     const inputs = useRef(new Map())
     const [raw, setRaw] = useState(false)
     const [target, setTarget] = useState(null)
     const [selected, select] = useState(null)
     const [notice, notify] = useState('')
-    const [editing, edit] = useState(null)
     const [active, setActive] = useState(null)
     const [first, from] = useState('1')
     const [last, to] = useState('1')
@@ -60,8 +61,14 @@ export function createViewer(React) {
     }
 
     useEffect(() => {
-      if (editing) inputs.current.get(editing)?.focus()
-    }, [editing])
+      if (active) inputs.current.get(active)?.focus()
+    }, [active])
+    useEffect(() => {
+      if (!focusComments || !list.current) return
+      list.current.open = true
+      list.current.scrollIntoView({ block: 'nearest' })
+      list.current.querySelector('button')?.focus()
+    }, [focusComments])
     useEffect(() => {
       if (!target) return
       const line = article.current.querySelector(`[data-line="${target.startLine}"]`)
@@ -91,12 +98,12 @@ export function createViewer(React) {
       notify('')
     }
 
-    function add(anchor, body = '') {
+    function add(anchor) {
       const id = crypto.randomUUID()
-      onChange([...comments, { id, ref: planRef, ...anchor, body }])
+      const now = new Date().toISOString()
+      onChange([...comments, { id, ...anchor, body: '', status: 'open', createdAt: now, updatedAt: now }])
       setRaw(false)
       setActive(id)
-      edit(id)
       select(null)
       notify('')
     }
@@ -105,7 +112,7 @@ export function createViewer(React) {
       const { value, offsets } = node
       if (!offsets) return value
       const points = [0]
-      for (const { range } of comments) {
+      for (const { range } of located) {
         if (range.end <= offsets[0] || range.start >= offsets.at(-1)) continue
         for (const edge of [range.start, range.end]) {
           const i = offsets.findIndex(offset => offset !== null && offset >= edge)
@@ -116,7 +123,7 @@ export function createViewer(React) {
       return points.map((start, i) => {
         const end = points[i + 1] ?? value.length
         if (start === end) return null
-        const hits = comments.filter(({ range }) => range.start < offsets[end] && range.end > offsets[start])
+        const hits = located.filter(({ range }) => range.start < offsets[end] && range.end > offsets[start])
         const props = { key: start, ref: el => { if (el) runs.current.set(el, { offsets, from: start }) } }
         if (hits.length) {
           props.title = hits.map(item => item.body).join('\n')
@@ -207,21 +214,32 @@ export function createViewer(React) {
 
     const claimed = new Set()
 
-    function commentCard(comment) {
+    function commentCard(comment, floating) {
       const { id, range, quote, body } = comment
-      return h('article', { className: 'mp-comment mp-comment-bubble', key: id },
+      const orphan = comment.status === 'orphan'
+      return h('article', { className: floating ? 'mp-comment mp-comment-bubble' : 'mp-comment', key: id },
         h('div', { className: 'mp-comment-head' },
-          h('button', { type: 'button', className: 'mp-comment-anchor', title: quote,
+          orphan ? h('strong', { role: 'alert' }, t('orphan')) : h('button', { type: 'button', className: 'mp-comment-anchor', title: quote,
             onClick: () => { setActive(null); setRaw(true); setTarget(range) } },
             `L${range.startLine}:${range.startColumn} · ${quote.slice(0, 60)}`),
           !readOnly && h('button', { type: 'button', className: 'mp-comment-remove', onClick: () => {
             onChange(comments.filter(item => item.id !== id)); setActive(null); article.current?.focus()
           } }, t('remove')),
-          !readOnly && h('button', { type: 'button', className: 'mp-comment-close', 'aria-label': t('closeBubble'),
+          floating && h('button', { type: 'button', className: 'mp-comment-close', 'aria-label': t('closeBubble'),
             title: t('closeBubble'), onClick: () => { setActive(null); article.current?.focus() } }, '×')),
+        orphan && h('blockquote', null, quote),
+        orphan && !readOnly && selected && button('rebind', () => {
+          onChange(comments.map(item => item.id === id ? { ...item, ...selected, status: 'open' } : item))
+          select(null)
+        }),
         readOnly ? h('p', null, body) : h('textarea', {
           className: 'mp-comment-input',
-          ref: el => { if (el) inputs.current.set(id, el); else inputs.current.delete(id) },
+          maxLength: 2000,
+          ref: el => {
+            if (!floating && claimed.has(id)) return
+            if (el) inputs.current.set(id, el)
+            else inputs.current.delete(id)
+          },
           'aria-label': `${t('comment')} L${range.startLine}:${range.startColumn}`, 'aria-invalid': !body.trim(),
           value: body, placeholder: t('comment'), rows: 2,
           onChange: event => onChange(comments.map(item => item.id === id ? { ...item, body: event.target.value } : item)),
@@ -232,7 +250,7 @@ export function createViewer(React) {
       const content = renderNode(node, key)
       const anchor = nodeAnchor(node)
       if (!anchor) return content
-      const inlineComments = comments.filter(comment => {
+      const inlineComments = located.filter(comment => {
         if (claimed.has(comment.id)) return false
         const overlaps = comment.range.start < anchor.range.end && comment.range.end > anchor.range.start
         if (overlaps) claimed.add(comment.id)
@@ -244,7 +262,7 @@ export function createViewer(React) {
           className: 'mp-block-comment', 'aria-label': t('commentBlock'),
         }),
         !readOnly && inlineComments.some(comment => comment.id === active) &&
-          h('div', { className: 'mp-comment-float' }, commentCard(inlineComments.find(comment => comment.id === active))))
+          h('div', { className: 'mp-comment-float' }, commentCard(inlineComments.find(comment => comment.id === active), true)))
     }
 
     const lineBox = (label, value, set) => h('label', null, t(label), ' ', h('input', {
@@ -259,7 +277,6 @@ export function createViewer(React) {
     const rendered = raw
       ? lines.map(line => h('div', { key: line.line, className: 'mp-source-line', 'data-line': line.line, tabIndex: -1 }, renderText(line)))
       : tree.children.map((node, i) => render(node, i))
-    const unassigned = comments.filter(comment => !claimed.has(comment.id))
 
     return h('section', { className: 'mp-viewer', onKeyDown: event => {
       if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
@@ -293,15 +310,9 @@ export function createViewer(React) {
         button('quote', () => { notify(t(onQuote(selected.quote) ? 'quoted' : 'quoteFailed')) }),
         button('close', closeSelection))),
       notice && h('p', { role: 'status' }, notice),
-      !raw && unassigned.length > 0 &&
-        h('div', { className: 'mp-comment-float mp-comment-float-dock' }, unassigned.map(commentCard)),
-      previous.map(comment => {
-        const match = reanchor(comment, source)
-        return h('div', { key: comment.id, className: 'mp-comment' },
-          h('small', null, `L${comment.range.startLine} → `, match ? `L${match.range.startLine}` : t('orphan')),
-          h('blockquote', null, comment.quote), h('p', null, comment.body),
-          match && button('migrate', () => add(match, comment.body)),
-          selected && button('rebind', () => add(selected, comment.body)))
-      }))
+      comments.length > 0 && h('details', { className: 'mp-comments', ref: list,
+        open: comments.some(item => item.status === 'orphan' || !claimed.has(item.id)) || undefined },
+        h('summary', null, `${comments.length} ${t(comments.length === 1 ? 'commentOne' : 'comments')}`),
+        comments.map(item => commentCard(item, false))))
   }
 }

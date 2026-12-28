@@ -15,6 +15,8 @@
       name: dsh-meteo-plugin-kit/ptc
     - id: meteo-persona
       name: dsh-meteo-plugin-kit/persona
+    - id: meteo-plan-api
+      name: dsh-meteo-plugin-kit/plan/api
     - id: meteo-persona-client-anchor
       name: 'dsh-meteo-plugin-kit'
       group: true
@@ -151,8 +153,6 @@
             name: dsh-meteo-plugin-kit/plan
             config:
               mode: enhanced
-              toolPolicy: prompt
-              approveWithComments: true
       - id: compaction
         name: cordis:group
         group: true
@@ -300,8 +300,6 @@
             name: dsh-meteo-plugin-kit/plan
             config:
               mode: enhanced
-              toolPolicy: prompt
-              approveWithComments: true
       - id: compaction
         name: cordis:group
         group: true
@@ -518,8 +516,6 @@
             name: dsh-meteo-plugin-kit/plan
             config:
               mode: enhanced
-              toolPolicy: prompt
-              approveWithComments: true
       - id: compaction
         name: cordis:group
         group: true
