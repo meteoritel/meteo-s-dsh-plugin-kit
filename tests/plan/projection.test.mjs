@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { projection } from '../../components/plan/projection.js'
-import { digest, feedbackText, planRef, RECEIPT_PREFIX } from '../../components/plan/protocol.js'
+import { digest, FEEDBACK_SOURCE_KIND, feedbackSummary, feedbackText, planRef, RECEIPT_PREFIX } from '../../components/plan/protocol.js'
 
 const plan = '# Private details\r\n'
 const ref = planRef('s', 'c', plan)
 const requestId = 'r.' + crypto.randomUUID()
 const batchId = crypto.randomUUID()
 const messageId = 'm'
-const text = feedbackText({ batchId, requestId, ref, decision: 'revise', comments: [], instruction: 'private opinion' })
-const message = { id: messageId, source: { kind: 'user' }, role: 'user', content: [{ type: 'text', text }] }
+const batch = { batchId, requestId, ref, decision: 'revise', comments: [], instruction: 'private opinion' }
+const text = feedbackText(batch)
+const feedbackMessage = (id, value) => ({ id, role: 'user',
+  source: { kind: FEEDBACK_SOURCE_KIND, form: 'notice', summary: feedbackSummary(value) },
+  content: [{ type: 'text', text: feedbackText(value) }] })
+const message = feedbackMessage(messageId, batch)
 const revision = { ref, requestId, batchId, messageId, feedbackDigest: digest(text), outcome: 'revision' }
 const approval = { ref, requestId, outcome: 'approved' }
 const start = { type: 'turn/start', data: { turn: 1 } }
@@ -43,7 +47,8 @@ test('native revision requires its own receipt, queue and exact admission in ord
   assert.equal(replay(call, queued, revise, { ...admitted, data: { ...message, content: [{ type: 'text', text: text + ' ' }] } }).admitted, false)
   for (const events of [[call, revise, admitted], [call, queued, result(revision), admitted],
     [call, queued, result({ ...revision, batchId: crypto.randomUUID() }, { isError: true }), admitted],
-    [call, queued, revise, revise, admitted], [call, queued, result(approval)]]) {
+    [call, queued, revise, revise, admitted], [call, queued, result(approval)],
+    [call, { ...queued, data: { ...queued.data, inserted: [{ ...message, source: { kind: 'user' } }] } }, revise, admitted]]) {
     assert.notEqual(replay(...events).outcome, 'revision')
   }
 })
@@ -64,7 +69,8 @@ test('orphan, duplicate, wrong version, error and contradictory receipts never a
 test('approved execution notes require the matching queued message and successful approval receipt', () => {
   const approvedBatch = { batchId: crypto.randomUUID(), requestId, ref, decision: 'approve', comments: [], instruction: 'private execution note' }
   const approvedText = feedbackText(approvedBatch)
-  const approvedMessage = { id: 'approved-message', source: { kind: 'user' }, role: 'user', content: [{ type: 'text', text: approvedText }] }
+  const approvedMessage = feedbackMessage('approved-message', approvedBatch)
+  assert.equal(approvedMessage.content[0].text, approvedText)
   const approved = { ref, requestId, outcome: 'approved', decision: 'approve', batchId: approvedBatch.batchId,
     messageId: approvedMessage.id, feedbackDigest: digest(approvedText) }
   const approvedQueued = { type: 'agent/inbox/spliced', data: { target: 'next-step', inserted: [approvedMessage] } }

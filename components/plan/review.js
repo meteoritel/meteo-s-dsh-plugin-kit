@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
-import { decodeAnswer, digest, feedbackText, isPlanQuestion, normalizePlan, RECEIPT_PREFIX, reviewQuestions } from './protocol.js'
+import { decodeAnswer, digest, FEEDBACK_SOURCE_KIND, feedbackSummary, feedbackText, isPlanQuestion, normalizePlan, RECEIPT_PREFIX, reviewQuestions } from './protocol.js'
 
 const EXIT = 'exit_plan_mode'
 
@@ -137,7 +137,10 @@ export function installReview(ctx, handle, nativeTools, { approveWithComments = 
     if (batch) {
       if (read(agent).batches.includes(batch.batchId)) throw new Error('Duplicate feedback batch')
       const text = feedbackText(batch)
-      const message = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
+      const message = createUserMessage({
+        source: { kind: FEEDBACK_SOURCE_KIND, form: 'notice', summary: feedbackSummary(batch) },
+        content: [{ type: 'text', text }],
+      })
       agent.inject(message)
       const queued = read(agent).view.reviews.find(item => item.seq === scope.seq)
       const feedbackDigest = digest(text)

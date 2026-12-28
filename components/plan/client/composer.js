@@ -157,13 +157,11 @@ export function installPlan(ctx, React) {
       if (view) void store.reconcile(view.reviews)
     }, [view, store, connection])
     if (!drafts) return matched ? h('p', { role: 'status' }, t('loading')) : null
-    const rows = view?.reviews.filter(row => row.requestId || drafts.some(d => sameRef(d.ref, row.ref))) ?? []
-    if (!matched && !rows.length && !drafts.length) return null
+    if (!matched) return null
     return h('section', { className: 'meteo-plan', 'aria-label': t('title'), onKeyDown: event => event.stopPropagation() },
       h('style', null, styles),
       !store.persistent && h('p', { className: 'mp-notice', role: 'status' }, t(store.failed ? 'storageFailed' : 'memory')),
-      matched && h(Card, { ...props, key: review.requestId, review, drafts, connection }),
-      (rows.length || drafts.length) > 0 && h(History, { ...props, rows, drafts, review }))
+      h(Card, { ...props, key: review.requestId, review, drafts, connection }))
   }
 
   function Card(props) {
@@ -225,12 +223,15 @@ export function installPlan(ctx, React) {
         onQuote: text => props.inputActions.insertQuote(text) })
     }
     const title = review.source.trim().split('\n', 1)[0].replace(/^#\s+/, '')
-    return h('section', { className: 'mp-review-card' },
+    return h(React.Fragment, null,
+      !locked && h('div', { className: 'mp-bubble-row' },
+        h('span', { className: 'mp-bubble', 'data-plan-comment-bubble': '' },
+          t(draft.comments.length === 1 ? 'bubbleOne' : 'bubble', { count: draft.comments.length }))),
+      h('section', { className: 'mp-review-card' },
       h('header', { className: 'mp-card-header' },
         h('div', { className: 'mp-card-heading' },
           h('span', { className: 'mp-kicker' }, t('title')),
-          h('h2', { className: 'mp-card-title' }, title),
-          h('span', { className: 'mp-comment-count' }, `${draft.comments.length} ${t('comments')}`)),
+          h('h2', { className: 'mp-card-title' }, title)),
         h('button', { type: 'button', className: 'mp-collapse', ref: toggle, 'aria-expanded': expanded,
           onClick: () => expand(!expanded) }, t(expanded ? 'collapse' : 'expand'))),
       h('div', { className: 'mp-status-line', role: 'status' },
@@ -264,7 +265,7 @@ export function installPlan(ctx, React) {
         !conflict && store.persistent && h('button', { type: 'button', className: 'mp-button mp-button-primary',
           disabled: locked || !!editing || incomplete, onClick: () => send('approve') }, t(dirty ? 'approveWithFeedback' : 'approve'))),
       (closed || message) && h('p', { className: 'mp-delivery-status', role: 'status' },
-        t(closed && !submitted.has(matched) ? 'expired' : message || 'busy')))
+        t(closed && !submitted.has(matched) ? 'expired' : message || 'busy'))))
   }
 
   function Resource({ target, sessionId, useResource, render, t }) {
@@ -275,51 +276,7 @@ export function installPlan(ctx, React) {
       source === null && h('p', { role: 'status' }, t(loading ? 'loading' : 'unavailable')), render(source))
   }
 
-  function History(props) {
-    const { rows, review, drafts, store, plan, t } = props
-    const [open, show] = useState(null)
-    const [confirm, ask] = useState(null)
-    const [error, report] = useState(false)
-    const entries = rows.map(row => ({ ref: row.ref, row }))
-    for (const { ref } of drafts) {
-      if (!entries.some(entry => sameRef(entry.ref, ref))) entries.push({ ref })
-    }
-    async function remove(draft) {
-      if (confirm !== draft) { ask(draft); return }
-      try { await store.remove(draft); report(false) } catch { report(true) }
-      ask(null)
-    }
-    return h('details', { className: 'mp-history' },
-      h('summary', null, `${t('history')} · ${t('comments')} ${drafts.reduce((n, d) => n + d.comments.length, 0)}`),
-      !review && h('small', { className: 'mp-history-mode' }, currentMode(t, plan)),
-      error && h('p', { className: 'mp-error', role: 'alert' }, t('conflict')),
-      entries.reverse().map(({ ref, row }) => {
-        const copies = drafts.filter(draft => sameRef(draft.ref, ref))
-        const liveCopy = review && sameRef(review.ref, ref)
-        const id = JSON.stringify([ref.callId, ref.revision])
-        return h('section', { className: 'mp-history-entry', key: id },
-          h('button', { type: 'button', className: 'mp-history-toggle', onClick: () => show(open === id ? null : id),
-            'aria-expanded': open === id },
-            `${row ? '#' + row.seq : ref.callId} · ${ref.revision.slice(0, 8)} · ${reviewStatus(t, row)}`),
-          copies.length > 0 && !liveCopy && h('p', { className: 'mp-history-note' },
-            t(row?.outcome && row.outcome !== 'submitted' ? 'unconfirmedLocal' : 'local')),
-          open === id && h(Resource, { ...props, target: ref, render: source => source !== null &&
-            h(Viewer, { source, planRef: ref, comments: copies.flatMap(d => d.comments.map(c => ({ ...c, id: d.id + c.id }))),
-              t, readOnly: true }) }),
-          copies.map((draft, i) => h('div', { className: 'mp-history-draft', key: draft.id },
-            h('strong', null, `${t(draft.frozen ? 'frozen' : 'local')} ${i + 1}`),
-            draft.comments.map(c => h('p', { key: c.id, title: c.quote }, `L${c.range.startLine} · ${c.body}`)),
-            draft.instruction && h('p', null, draft.instruction),
-            (!liveCopy || (copies.length > 1 && !draft.frozen)) && h('button', { type: 'button', className: 'mp-button mp-button-quiet',
-              onClick: () => remove(draft) },
-              t(confirm === draft ? 'confirmDelete' : 'clear')))))
-      }))
-  }
-
   ctx.slots.inject('conversation.composer', () => ctx.slots.register({
     name: 'conversation.composer', priority: -0.5, locale, select: selectReview,
-  }, Session))
-  ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-    name: 'conversation.input.dock', id: 'meteo-plan-comments', order: 30, locale,
   }, Session))
 }

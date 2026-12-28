@@ -112,7 +112,7 @@ function trackMessage(state, message, admission) {
 }
 
 export const projection = {
-  key: 'meteoPlanReview', stateVersion: 3, stateSchema,
+  key: 'meteoPlanReview', stateVersion: 4, stateSchema,
   init: header => ({ sessionId: header.id, preset: header.agentPreset ?? null, epoch: 0, turn: null,
     calls: [], batches: [], view: { active: false, reviews: [] } }),
   apply(state, event) {

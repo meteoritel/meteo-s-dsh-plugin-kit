@@ -3,7 +3,7 @@ import { AsyncResource } from 'node:async_hooks'
 import { createRequire, registerHooks } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { encodeAnswer, planRef, requestOf } from '../../components/plan/protocol.js'
+import { encodeAnswer, FEEDBACK_SOURCE_KIND, parseFeedback, planRef, requestOf } from '../../components/plan/protocol.js'
 
 const anchor = pathToFileURL(path.join(process.env.DSH_INSTALL_DIR, 'package.json'))
 const host = createRequire(anchor)
@@ -206,6 +206,11 @@ async function run(presetName) {
     assert.equal(latest().admitted, false)
     const inserted = agent.session.events.filter(event => event.type === 'agent/inbox/spliced').flatMap(event => event.data.inserted)
     assert.equal(inserted.length, 1)
+    assert.equal(inserted[0].source.kind, FEEDBACK_SOURCE_KIND)
+    assert.equal(inserted[0].source.form, 'notice')
+    assert.equal(inserted[0].source.summary, 'Plan revision requested (general instruction)')
+    assert.equal(parseFeedback(inserted[0]).decision, 'revise')
+    assert.equal(JSON.parse(inserted[0].content[0].text).v, 2)
     agent.session.append('user/message', inserted[0])
     assert.equal(latest().admitted, true)
     assert.equal(pauses.size, 0)
@@ -229,8 +234,12 @@ async function run(presetName) {
     const notedApproval = await execute(agent, 'approve-with-note')
     assert.equal(notedApproval.value?.approved, true, JSON.stringify(notedApproval))
     const noteMessage = agent.session.events.filter(event => event.type === 'agent/inbox/spliced').flatMap(event => event.data.inserted)
-      .find(message => message.content[0]?.text.startsWith('The plan is approved for execution.'))
+      .find(message => parseFeedback(message)?.decision === 'approve')
     assert.ok(noteMessage)
+    assert.equal(noteMessage.source.kind, FEEDBACK_SOURCE_KIND)
+    assert.equal(noteMessage.source.form, 'notice')
+    assert.equal(noteMessage.source.summary, 'Plan approved with execution notes (general instruction)')
+    assert.equal(JSON.parse(noteMessage.content[0].text).decision, 'approve')
     agent.session.append('user/message', noteMessage)
     assert.equal(latest().outcome, 'approved')
     assert.equal(latest().admitted, true)

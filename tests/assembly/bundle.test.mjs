@@ -12,7 +12,7 @@ const pkg = JSON.parse(read('package.json'))
 
 test('manifest keeps one package with explicit component entries', () => {
   assert.equal(pkg.name, 'dsh-meteo-plugin-kit')
-  assert.equal(pkg.version, '2.1.0')
+  assert.equal(pkg.version, '2.1.1')
   assert.equal(pkg.type, 'module')
   assert.equal(pkg.main, './components/persona/anchor.js')
   assert.deepEqual(pkg.exports, {
@@ -187,7 +187,7 @@ function loadClientRunCommand(execute) {
   const composer = slots.get('conversation.composer')
   assert.equal(composer.priority, -0.5)
   assert.equal(composer.select({}), null)
-  assert.equal(slots.get('conversation.input.dock').id, 'meteo-plan-comments')
+  assert.equal(slots.has('conversation.input.dock'), false)
   assert.equal(slots.has('conversation.plan-review.actions'), false)
   return paneRegistration.inject('session-test').runCommand
 }
