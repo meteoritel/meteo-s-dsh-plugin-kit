@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-`dsh-meteo-plugin-kit` is one DeepSeek Harness (DSH) bundle with three independently maintained components: native Bash on Windows backed by Microsoft Coreutils, tool schema normalization for PTC, and session-scoped system persona prompts loaded from external Markdown files. The components share one package manifest and one patch; they are not installed separately.
+`dsh-meteo-plugin-kit` is a DeepSeek Harness (DSH) bundle for Coreutils Bash on Windows, PTC tool fixes, session persona prompts, and [Markdown plan review](#plan-review). The components share one manifest and patch. Enhanced plan review is enabled by default in the `standard`, `cordis`, and `ptc` presets.
 
 ## Architecture
 
@@ -10,28 +10,66 @@
 | --- | --- | --- |
 | Coreutils Bash terminal | Resolves Git Bash, MSYS2, and Microsoft Coreutils; provides a one-shot sandbox executor and a persistent terminal backend; injects Bash into supported presets while keeping official PowerShell available. | `dsh-meteo-plugin-kit/bash/executor`, `dsh-meteo-plugin-kit/bash/terminal` |
 | PTC tool fix | Normalizes external JSON Schema definitions so PTC argument types do not degrade to `unknown`. Adds literal text search to `grep` in the `ptc` preset. | `dsh-meteo-plugin-kit/ptc`, `dsh-meteo-plugin-kit/ptc/search` |
-| Persona prompts | Provides the persona file catalog, per-session switch, slash command, session projection, system prompt override, and the composer model-menu pane. | The Host entry is `dsh-meteo-plugin-kit/persona`; `dsh-meteo-plugin-kit` is the Client loading anchor, and `dsh-meteo-plugin-kit/client` is the Client artifact. |
+| Persona prompts | Manages persona files, session settings, commands, system prompt overrides, and the model-menu pane. | `dsh-meteo-plugin-kit/persona` |
+| Plan review | Lets you read and annotate a live plan in the root session and check feedback delivery and decisions by revision. | `dsh-meteo-plugin-kit/plan` |
 
 ```text
 dsh-meteo-plugin-kit/
 ├── package.json                 package identity, public entries, and published content
 ├── cordis.patch.yml             DSH mount declarations
+├── client/entry.js              shared Client factory for Persona and Plan
+├── dist/client.js               built Web entry
 ├── components/
 │   ├── bash/                    executor, terminal backend, runtime resolution, and display text
 │   ├── ptc/                     schema normalization, search adapter, and display text
-│   └── persona/                 Host plugin, state, override controller, Client anchor, Client, and built-in persona
+│   ├── persona/                 Host, Client anchor, persona pane, and built-in persona
+│   └── plan/                    review protocol, Host, session projection, reader, and local drafts
 ├── tests/                       component behavior and assembly contracts
 ├── locale/                      plugin library display title and description
 └── scripts/                     runtime probes and development helpers
 ```
 
-`cordis.patch.yml` is the only assembly layer. Bash mounts inside preset isolation scopes and owns the Shell rows and terminal backend. PTC schema normalization and Persona mount at the root. The search adapter mounts only in the `ptc` preset.
+`cordis.patch.yml` is the only assembly layer. Bash mounts in preset-local Shell isolation groups. Plan mounts immediately after the native controller in each isolated `planning` group. PTC schema normalization and Persona mount at the root. The search adapter mounts only in the `ptc` preset.
 
 Components do not import one another. Bash registers executors and tools through DSH, PTC adjusts definitions through the shared tool registry, and Persona registers prompt sections on Agent scopes. PTC may normalize a `bash` tool definition, but that data flows through the DSH registry rather than a module dependency.
 
-DSH discovers a package's Client artifact only through an active row mounted under the bare package name, so the package root entry `components/persona/anchor.js` is a dedicated Client anchor. It mounts with `group: true` and an empty `config`, stays out of the component list, and carries no business logic. The Persona Host plugin mounts independently at `./persona` on the `meteo-persona` row, separate from the plugin library overview metadata. The package root is not a coordinator for the three components, and internal normalizers and state modules are not public API.
+DSH discovers the Client artifact through the active bare-package row. The root entry `components/persona/anchor.js` mounts with `group: true` and an empty `config` and carries no business logic. `dsh-meteo-plugin-kit/client` resolves to `dist/client.js`. Its single factory registers Persona and Plan using the host's React. The Persona Host plugin mounts separately on the `meteo-persona` row.
 
-Display metadata is read per module entry. The root `locale/*.json` files supply the plugin library overview title "meteo的插件库" and its description. PTC text lives in `components/ptc/locale/*.json` and is exported through `./ptc/locale/*.json`, giving that row the title "PTC tool fix". Persona text lives in `components/persona/locale/*.json` and is exported through `./persona/locale/*.json`, giving that row the title "Persona prompts". Bash text lives in `components/bash/locale/*.json` and is exported through the executor and terminal locale subpaths for module inventories. The DSH plugin detail page still lists only top-level inserted rows, so Bash remains mounted through nested inserts and preset configuration.
+Root `locale/*.json` files provide the bundle title and description. Module `locale` subpaths export bilingual metadata; `./plan/locale/*.json` also contains review UI text. The plugin detail page lists only top-level inserted rows, not the preset-local review switch.
+
+<a id="plan-review"></a>
+## Markdown plan review
+
+### Switch or revert per preset
+
+`meteo-plan` mounts with `mode: enhanced` by default in `preset-standard`, `preset-cordis`, and `preset-ptc`. To turn off enhanced review for one preset, find the `planning` group under `config.plugins` in [cordis.patch.yml](cordis.patch.yml). In its `config` list, locate `meteo-plan` immediately after the native `plan-mode` row and **change only that preset's `config.mode` from `enhanced` to `native`**. This is the nested row when enabled, not a standalone patch:
+
+```yaml
+- id: meteo-plan
+  name: dsh-meteo-plugin-kit/plan
+  config:
+    mode: enhanced
+    toolPolicy: prompt
+    approveWithComments: false
+```
+
+- This is a Host preset setting, not a browser toggle. A preset override replaces the entire `config`. Preserve the other plugins, native controller, isolation group, and YAML anchors. Neither `minimal` nor `chat` mounts this component.
+- Finish or explicitly cancel pending reviews before switching. Apply the complete updated bundle configuration in DSH, then **start a new session** with the target preset. Existing sessions can retain the previous revision. To revert, set `native` and verify the original single question in a new session. Reverting preserves history and local drafts and does not retract sent feedback.
+- `toolPolicy: prompt` keeps the native prompt guidance; it does not enforce a read-only sandbox. `restricted` prevents component activation. Setting `approveWithComments` to `true` logs a warning but does not enable approval with feedback.
+
+### Review and give feedback
+
+1. Start planning with `/plan <task>` or `/计划`. Commands, attachments, the plan indicator, and permission prompts remain native. The enhanced card handles only a matching live request in a root session where you can answer. `/plan off` exits manually or cancels a pending change; it never approves a plan.
+2. Select text or switch to **Source** and choose lines. Check the excerpt, then add a comment. Click a comment to jump to its source, edit it, or delete it. Confirm before copying comments from an older draft; select a new range manually if the match is ambiguous. **Quote in input** only inserts text into the regular draft. It does not send anything or submit feedback.
+3. For comments or an overall instruction, choose **Send feedback and revise** and review the new plan. Fill in or delete blank comments. Each batch allows up to 32 comments, 2,000 UTF-16 units per comment or instruction, and 48 KiB of UTF-8 for the feedback field including anchors. Shorten oversized feedback; it is never truncated.
+4. With no feedback, choose **Request revision** or, once local drafts have been checked, **Approve without feedback**. **Cancel review** never approves. Collapsing the plan does not cancel. Only the native controller commits the exit; neither a disappearing card nor an answer acknowledgement proves that plan mode ended.
+5. Open **Review history and local drafts** to check the decision per revision, whether feedback was queued or admitted, and the current session mode separately. History has no approval action. A revision in `ptc` raises `PLAN_REVISION_REQUESTED`. If the outer program does not catch it, the program fails and the draft remains even if feedback was queued. Check history before sending anything again.
+
+### Drafts and privacy
+
+Unsent comments, excerpts, and instructions stay local. When ownership is known, IndexedDB partitions drafts by page origin, owner, working directory, and session, then identifies versions by call and content digest. Recovery requires the same browser profile and partition. Drafts do not sync across devices or session forks. Clearing site data removes them. With unknown ownership, edits last only for the current delivery on this page. If storage fails, new edits stay on this page only. Both cases pause approval but still allow revision or cancellation.
+
+Sent feedback and excerpts are visible to session readers and enter model context on admission. Submission freezes a batch. Only unchanged edits from that batch are cleared when the revision, request, batch, digest, queued message, admission, and revision result match and any outer PTC program succeeds. Reconnection never resends feedback. Check local copies if another client answers first, edits conflict, or confirmation is missing. Removing a local copy does not retract sent feedback.
 
 ## Bash tool
 
@@ -202,7 +240,16 @@ The route is registered only in Host compositions with `webServer` and is dispos
 
 ## Installation
 
-This is a standard third-party DSH bundle whose `package.json` declares `dsh.bundle.patch`. All of the following use the same standard installation flow:
+**Before installing from source**, use Node.js 24 and npm in the repository root:
+
+```bash
+npm ci --ignore-scripts --legacy-peer-deps
+npm run build
+```
+
+Check that `dist/client.js` exists. Git ignores the file, and a Git install may not run the build. Prefer a built local directory or a distribution that includes the artifact. Rebuild after changing Client code or UI strings. A packaged distribution needs no build at install time.
+
+The bundle declares `dsh.bundle.patch` in `package.json`. Choose an installation entry point:
 
 - **Desktop app / Web UI**: sidebar **Plugins** → install, entering an install spec.
 - **Agent tool**: call `plugin_manager` with `install_bundle`.
@@ -214,11 +261,11 @@ This is a standard third-party DSH bundle whose `package.json` declares `dsh.bun
 | GitHub repository | `github:fqscfqj/dsh-meteo-plugin-kit` |
 | Git URL | `git+https://github.com/fqscfqj/dsh-meteo-plugin-kit.git` |
 
-Installation enables the bundle for every session in the profile. `plugin_manager` tool operations require `danger-full-access` or per-call approval. If the profile still enables a previously named bundle, remove it before installing this package and reload; do not run both, or Shell rows, the PTC component, and the persona pane will be mounted twice.
+Installation affects the entire profile. Enhanced review is on by default. `plugin_manager` operations require `danger-full-access` or per-call approval. Do not enable this bundle alongside an older copy under a different name; it would register components twice.
 
-A local-directory install uses pnpm `link:`; peer-dependency warnings are expected because DSH supplies those peers. GitHub and Git URL installs are copied installations. Installation is profile-level configuration and takes effect after a reload or restart.
+A local directory uses pnpm `link:`. GitHub and Git URL installs are copies. DSH supplies the host peers. Check the plugin manager's application result and warnings and follow its instructions. Adding an already installed spec again does not apply updates. Changes to a linked patch require DSH to recompose the configuration. Check `/plan` and the persona menu in a new session with the target preset.
 
-Verify Bash from any session:
+Verify Bash in a session that offers it:
 
 ```bash
 echo "$DSH_COREUTILS_BASH"; command -v ls; ls --version
@@ -247,6 +294,7 @@ Self-checks (Node.js required):
 
 ```bash
 npm test                         # component behavior, assembly contracts, and patch validation
+npm pack --dry-run               # check the Client artifact, Host modules, patch, and locales
 npm run test:runtime             # runtime resolution and real Bash / Coreutils execution
 npm run test:pwsh                # native PowerShell availability smoke test
 node scripts/probe.mjs           # probe Bash and Coreutils under a controlled PATH
@@ -258,18 +306,20 @@ Bash commands use Bash syntax and Git Bash/MSYS2 path conventions. Microsoft Cor
 
 ## Compatibility
 
-`package.json` declares `engines.dsh: ^0.4.0-alpha.1`. The host supplies the `@deepseek-ai/dsh-*` peers, including `@deepseek-ai/dsh-tool-fs-search`, with a declared range of `^0.4.0-alpha.1`. `@deepseek-ai/cordis` is `~4.2.2-alpha.3` and `@deepseek-ai/schemastery` is `^3.20.2-alpha.3`. `zod` is a runtime dependency of Persona. DSH releases outside the declared ranges are rejected with `incompatible-version` at install or startup.
+`package.json` declares `engines.dsh: ^0.4.0-rc.1`, Cordis `~4.3.0`, and `^0.4.0-rc.1` for the Plan, LLM, and UserQuestions host peers. Enhanced review targets the Web Client in DSH Desktop `0.4.0-rc.1`. It reads that controller's internal `exitTool` registry to verify tool identity and keeps native review if identity cannot be established. The declared ranges do not imply testing on every version.
 
-Preset overrides replace the complete preset `config`, changing the Shell rows and the `tool-fs-search` row in `ptc`. Preset `order` tracks the shipped roster (standard 1, chat 2, ptc 3, minimal 4, cordis 5), and `chat` remains untouched. Update [cordis.patch.yml](cordis.patch.yml) when DSH changes its preset structure.
+Preset overrides replace the complete preset `config`, changing Shell rows, plan review, and the `tool-fs-search` row in `ptc`. Preset `order` tracks the shipped roster (standard 1, chat 2, ptc 3, minimal 4, cordis 5), and `chat` remains untouched. Update [cordis.patch.yml](cordis.patch.yml) when DSH changes its preset structure.
 
 ## Development
 
-Implementations live in `components/bash`, `components/ptc`, and `components/persona`. Tests follow the same ownership, and assembly tests check public entries, patch mounts, the Client identity, and cross-component import boundaries.
+Implementations and tests are grouped by component. Run `npm test` and `npm pack --dry-run` sequentially because both rebuild the same Client artifact. The patch test checks the shipping defaults: leave each preset on `native` when running it.
 
 - `tests/bash/unit.test.mjs`, `tests/bash/runtime-smoke.mjs`, `tests/bash/pwsh-smoke.mjs` — Bash runtime resolution, argument behavior, real execution, and native PowerShell availability.
 - `tests/ptc/schema.test.mjs`, `tests/ptc/grep.test.mjs` — external JSON Schema normalization, literal escaping, mutually exclusive arguments, and regex compatibility.
 - `tests/ptc/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs` in DSH Desktop Bash to test `run_code` with real ripgrep in isolation, without changing the profile.
 - `tests/persona/persona.test.mjs` — persona parsing, directory override and hot reload, command and projection folding, Agent-scoped override lifecycle, plugin wiring, and watcher cleanup.
+- `tests/plan/*.test.mjs` — two-question protocol, Markdown source mapping, stale deliveries, draft isolation, and receipt projection.
+- `tests/plan/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/plan/runtime-smoke.mjs` in DSH Desktop Bash. Isolated Cordis contexts exercise `standard`, `cordis`, and `ptc` with the host controller and tool pipeline but stand-ins for agents, sessions, and answer providers. Verify the actual Gateway, multi-client access, UI, and preset switching separately after installation.
 - `tests/assembly/bundle.test.mjs`, `tests/assembly/patch.test.mjs` — package manifest, public entries, component import boundaries, Client contract, display resources, and patch structure.
 - `scripts/probe.mjs` — probes Bash and Coreutils under a controlled PATH.
 - `scripts/load-installed.mjs` — loads the Bash executor entry from an installed profile using `DSH_PROFILE_DIR`.

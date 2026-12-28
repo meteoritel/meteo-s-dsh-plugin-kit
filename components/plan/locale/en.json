@@ -1,0 +1,27 @@
+{
+  "meta": { "title": "Plan review", "description": "Enable Markdown plan comments, revision requests and review history per preset." },
+  "ui": {
+    "title": "Review plan", "loading": "Loading…", "unavailable": "Source unavailable or revision mismatch.",
+    "useLines": "Cannot map this selection. Switch to source and select lines.", "invalidLines": "Choose a valid range containing text.",
+    "selectionHint": "Select text or source lines to add a comment or quote.", "excerpt": "Source excerpt",
+    "emptyComment": "Fill in or delete empty comments before sending.", "currentMode": "Current session: ",
+    "comment": "Add comment", "remove": "Delete comment", "rendered": "Preview", "source": "Source", "from": "From line", "to": "To line",
+    "selectLines": "Select lines", "quote": "Quote in input", "quoted": "Inserted into the regular draft, not sent.", "quoteFailed": "Input unavailable. Quote not inserted.",
+    "close": "Close selection", "orphan": "No unique match", "migrate": "Copy to matched position", "rebind": "Copy to selection",
+    "collapse": "Collapse plan", "expand": "Expand plan", "comments": "Comments", "instruction": "Overall revision request (optional)",
+    "privacy": "Sent feedback and excerpts are visible to session readers and enter model context on admission. Request a revision, then review the new plan.",
+    "approve": "Approve without feedback", "revise": "Request revision", "send": "Send feedback and revise", "cancel": "Cancel review",
+    "sending": "Submitting…", "sent": "Answered. Waiting for confirmation in the session log.", "busy": "Answer attempted. Check session history.",
+    "expired": "This review card expired. Check history or wait for a new card.", "unknown": "Delivery unknown. Check history. No automatic retry.",
+    "invalid": "Check anchors and text. Limit: 32 comments, 2000 UTF-16 units per comment or instruction, 48 KiB total.",
+    "conflict": "Draft changed or cannot be verified. Check local copies.", "copies": "Multiple copies. Review them below and keep one.",
+    "memory": "Draft ownership unknown. Edits last only for this delivery on this page, not across reloads or redelivery. Approval paused.",
+    "storageFailed": "Local storage unavailable. Changes stay on this page only. You can request a revision; restore storage and check drafts before approval.",
+    "frozen": "Delivery unconfirmed. Do not resend.", "local": "Local draft", "unconfirmedLocal": "Review has a result; local feedback unconfirmed.",
+    "history": "Review history and local drafts", "clear": "Clear local copy", "confirmDelete": "Confirm removal (sent feedback stays)",
+    "previous": "Copy comments from", "choose": "Choose a draft", "waiting": "Awaiting review", "submitted": "Plan submitted",
+    "approved": "Approved", "revision": "Revision requested", "dismissed": "Dismissed", "failed": "Call failed", "unconfirmed": "Review unconfirmed",
+    "outerPending": "Awaiting program result", "admitted": "Feedback in context", "queued": "Feedback queued", "noDelivery": "No queued feedback recorded",
+    "active": "Planning", "inactive": "Plan mode off", "entering": "Entering plan mode", "leaving": "Leaving plan mode", "noMode": "Mode unconfirmed"
+  }
+}

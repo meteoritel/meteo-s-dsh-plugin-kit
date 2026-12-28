@@ -1,6 +1,7 @@
 # Component mounts owned by this bundle:
 # - PTC: the root schema guard and the ptc preset's file search adapter.
 # - Persona: the root meteo-persona Host plugin plus the bare-package Client anchor.
+# - Plan: optional review in each preset's isolated native planning group.
 # - Bash: the optional persistent terminal backend and the preset-local Shell rows below.
 #
 # Keep root pwsh-sandbox available for permission-presets. Preset-local shell isolation
@@ -125,6 +126,12 @@
                 Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
 
                 When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
+          - id: meteo-plan
+            name: dsh-meteo-plugin-kit/plan
+            config:
+              mode: enhanced
+              toolPolicy: prompt
+              approveWithComments: false
       - id: compaction
         name: cordis:group
         group: true
@@ -268,6 +275,12 @@
             name: '@deepseek-ai/dsh-plan-mode'
             config:
               section: *plan-mode-instructions
+          - id: meteo-plan
+            name: dsh-meteo-plugin-kit/plan
+            config:
+              mode: enhanced
+              toolPolicy: prompt
+              approveWithComments: false
       - id: compaction
         name: cordis:group
         group: true
@@ -480,6 +493,12 @@
             name: '@deepseek-ai/dsh-plan-mode'
             config:
               section: *plan-mode-instructions
+          - id: meteo-plan
+            name: dsh-meteo-plugin-kit/plan
+            config:
+              mode: enhanced
+              toolPolicy: prompt
+              approveWithComments: false
       - id: compaction
         name: cordis:group
         group: true

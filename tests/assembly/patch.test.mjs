@@ -61,6 +61,19 @@ for (const retired of ['coreutils-tool-schema-guard', 'coreutils-persona', 'core
 }
 assert(count(/section: &plan-mode-instructions\b/g) === 1, 'patch must define one plan-mode anchor')
 assert(count(/section: \*plan-mode-instructions/g) === 2, 'patch must reuse plan-mode anchor twice')
+expectLeafCount('meteo-plan', 3)
+expectLeafCount('plan-mode', 3)
+for (const id of ['standard', 'ptc', 'cordis', 'minimal']) {
+  const preset = norm.split(`- id: preset-${id}\n`)[1].split(/^-/m)[0]
+  if (id === 'minimal') {
+    assert(!preset.includes('meteo-plan'), 'minimal must not take over review')
+    continue
+  }
+  const group = preset.split('      - id: planning\n')[1].split(/^      - id:/m)[0]
+  assert(group.startsWith("        name: cordis:group\n        group: true\n        isolate:\n          planMode: true\n        config:\n          - id: plan-mode\n            name: '@deepseek-ai/dsh-plan-mode'\n"), `${id}: native controller must own planning`)
+  assert(group.match(/^          - id:/gm).length === 2, `${id}: unexpected controller or wrapper`)
+  assert(group.endsWith('          - id: meteo-plan\n            name: dsh-meteo-plugin-kit/plan\n            config:\n              mode: enhanced\n              toolPolicy: prompt\n              approveWithComments: false\n'), `${id}: enhanced review must sit beside the controller`)
+}
 
 expectLeafCount('tool-plugin-manager', 3).forEach((block) => assert(block.includes('profileContext'), 'profile plugin-manager tools must be gated by profileContext'))
 expectLeafCount('meteo-ptc-schema', 1).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/ptc['"]?/.test(block), 'PTC component must reference its exported module'))

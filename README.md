@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-`dsh-meteo-plugin-kit` 是一个 DeepSeek Harness（DSH）Bundle，内部由三个职责独立的组件组成：在 Windows 上注入由 Microsoft Coreutils 支持的 Bash 工具，归一化 PTC 使用的工具 schema，以及从外部 Markdown 文件注入会话级系统人格提示词。三个组件共享一份包清单和补丁，不需要分别安装。
+`dsh-meteo-plugin-kit` 是一个 DeepSeek Harness（DSH）Bundle，提供 Windows Coreutils Bash、PTC 工具修复、会话人格提示词和 [Markdown 计划审阅](#plan-review)。各组件共享包清单和补丁，无需分别安装。`standard`、`cordis` 和 `ptc` 预设默认启用增强计划审阅。
 
 ## 架构
 
@@ -10,28 +10,66 @@
 | --- | --- | --- |
 | Coreutils Bash 终端 | 解析 Git Bash、MSYS2 与 Microsoft Coreutils，提供一次性沙箱执行器和持久终端后端，并把 Bash 能力注入受支持预设；官方 PowerShell 保持可用。 | `dsh-meteo-plugin-kit/bash/executor`、`dsh-meteo-plugin-kit/bash/terminal` |
 | PTC 工具修复 | 归一化外部工具的 JSON Schema，避免参数类型退化为 `unknown`；为 `ptc` 预设的 `grep` 增加字面量搜索。 | `dsh-meteo-plugin-kit/ptc`、`dsh-meteo-plugin-kit/ptc/search` |
-| 人格提示词 | 提供人格文件目录、会话开关、斜杠命令、会话投影、系统提示词覆盖，以及输入框模型菜单中的面板。 | Host 入口为 `dsh-meteo-plugin-kit/persona`；`dsh-meteo-plugin-kit` 是 Client 加载锚点，`dsh-meteo-plugin-kit/client` 提供 Client 产物。 |
+| 人格提示词 | 管理人格文件、会话开关、命令、系统提示词覆盖与模型菜单面板。 | `dsh-meteo-plugin-kit/persona` |
+| 计划审阅 | 在主会话的实时待答卡上阅读和批注计划，按版本核对修订反馈与审阅结果。 | `dsh-meteo-plugin-kit/plan` |
 
 ```text
 dsh-meteo-plugin-kit/
 ├── package.json                 包身份、公开入口与发布内容
 ├── cordis.patch.yml             DSH 挂载声明
+├── client/entry.js              Persona 与 Plan 共用的 Client 工厂
+├── dist/client.js               构建生成的 Web 入口
 ├── components/
 │   ├── bash/                    执行器、终端后端、运行时解析与显示文案
 │   ├── ptc/                     schema 归一化、搜索工具适配与显示文案
-│   └── persona/                 Host 插件、状态、注入控制、Client 锚点、Client 与内置人格
+│   ├── persona/                 Host、Client 锚点、人格面板与内置人格
+│   └── plan/                    审阅协议、Host、会话投影、阅读器与本地草稿
 ├── tests/                       按组件与装配契约组织的测试
 ├── locale/                      插件库的显示标题与简介
 └── scripts/                     运行时探测与开发辅助脚本
 ```
 
-`cordis.patch.yml` 是唯一的装配层。Bash 在预设隔离作用域中挂载，负责预设中的 Shell 行和终端后端。PTC 的 schema 归一化与 Persona 挂载在根作用域，搜索适配只挂载在 `ptc` 预设中。
+`cordis.patch.yml` 是唯一的装配层。Bash 在预设的 Shell 隔离组中挂载，Plan 紧跟各 `planning` 隔离组中的原生控制器。PTC 的 schema 归一化与 Persona 挂载在根作用域，搜索适配只挂载在 `ptc` 预设中。
 
 组件之间没有直接导入。Bash 通过 DSH 注册执行器和工具，PTC 调整共享工具注册表中的定义，Persona 向 Agent 作用域注册提示词段。PTC 可能处理到 `bash` 的工具定义，但数据经过 DSH 注册表传递，不是模块依赖。
 
-DSH 只从以裸包名挂载的活动行发现包的 Client 产物，因此包根入口 `components/persona/anchor.js` 是专用 Client 锚点：它以 `group: true` 和空 `config` 挂载，不计入组件列表，也不承载业务逻辑。Persona 的 Host 插件独立挂载在 `./persona` 的 `meteo-persona` 行，与插件库的总览元数据分开。包根不是三个组件的总管，内部归一化函数或状态模块也不是公开 API。
+DSH 从裸包名挂载的活动行发现 Client 产物。包根 `components/persona/anchor.js` 以 `group: true` 和空 `config` 挂载，只负责加载，不承载业务。`dsh-meteo-plugin-kit/client` 指向 `dist/client.js`，由同一个工厂使用宿主 React 注册 Persona 和 Plan。Persona 的 Host 入口是独立的 `meteo-persona` 行。
 
-显示元数据按模块入口读取。根目录的 `locale/*.json` 提供插件库总览的标题「meteo的插件库」与简介；PTC 的文案位于 `components/ptc/locale/*.json`，经 `./ptc/locale/*.json` 导出，组件行显示为「PTC 工具修复」；人格提示词的文案位于 `components/persona/locale/*.json`，经 `./persona/locale/*.json` 导出，组件行显示为「人格提示词」。Bash 的文案位于 `components/bash/locale/*.json`，经执行器和终端入口的 locale 子路径导出，供模块清单读取；DSH 插件详情页的组件区仍只列顶层插入行，Bash 通过嵌套插入和预设配置挂载。
+根 `locale/*.json` 提供插件库的标题与简介。各模块的 `locale` 子路径导出双语元数据；`./plan/locale/*.json` 还包含审阅界面文案。插件详情页的组件区只列顶层插入行，预设内的审阅开关不在这里。
+
+<a id="plan-review"></a>
+## Markdown 计划审阅
+
+### 按预设切换或回退
+
+`meteo-plan` 默认在 `preset-standard`、`preset-cordis` 和 `preset-ptc` 中以 `mode: enhanced` 挂载。如需按预设关闭增强审阅，在 [cordis.patch.yml](cordis.patch.yml) 中沿 `config.plugins` 找到 `planning` 组，在该组的 `config` 列表中找到原生 `plan-mode` 后面的 `meteo-plan`，**只把目标预设的 `config.mode` 从 `enhanced` 改为 `native`**。以下是启用时的完整形态，不是独立补丁：
+
+```yaml
+- id: meteo-plan
+  name: dsh-meteo-plugin-kit/plan
+  config:
+    mode: enhanced
+    toolPolicy: prompt
+    approveWithComments: false
+```
+
+- 这是 Host 预设配置，不是浏览器开关。覆盖预设会替换整份 `config`，请保留其余插件、原生控制器、隔离组和 YAML 锚点。`minimal` 和 `chat` 不挂载此组件。
+- 切换前先完成或明确取消在途审阅。让 DSH 应用更新后的完整 Bundle 配置，再用目标预设**新建会话**；旧会话可能仍使用旧修订版。回退时改回 `native`，同样在新会话确认原生单题。回退不删除历史或本机草稿，也不撤回已提交的反馈。
+- `toolPolicy: prompt` 沿用原生提示约束，不是强制只读沙箱。`restricted` 会使组件拒绝启用；将 `approveWithComments` 设为 `true` 只会收到警告，不会允许带意见批准。
+
+### 审阅和反馈
+
+1. 使用 `/plan <任务>` 或 `/计划` 开始规划。命令、附件、规划状态标记和权限审批沿用原生机制。增强卡只接管主会话中匹配且可答的实时请求。`/plan off` 是手动退出或撤销切换，不算批准。
+2. 在卡内选中文字，或切到「源码」按行选择，核对摘录后添加批注。点击批注定位原文；可编辑或删除。旧稿批注须确认复制到新位置，无法唯一定位时请手动重选。「引用到输入框」仅插入普通草稿，不发送，也不算提交反馈。
+3. 有批注或整体修订要求时，选择「发送意见并修订」，等新稿重新审阅。空白批注需填写或删除。每批最多 32 条，每条批注和整体要求各限 2,000 个 UTF-16 单元；含定位信息的反馈字段限 48 KiB（UTF-8）。超限需精简，不会截断。
+4. 无意见时可「退回修订」或在本机草稿核对通过后选「无意见，批准计划」。「取消审阅」不批准，收起全文不取消。只有原生控制器能提交退出；卡片消失或答复成功都不能证明已经退出。
+5. 在「审阅记录与本机草稿」中分别核对版本结果、反馈入队或进入上下文的状态，以及当前会话模式。历史没有批准入口。`ptc` 中修订会产生 `PLAN_REVISION_REQUESTED`；外层程序未捕获时会失败，即使意见已入队也不会据此清稿。先核对记录，不要重复发送。
+
+### 草稿和隐私
+
+未发送的批注、摘录及修订要求留在本地。可确认归属时，IndexedDB 按页面来源、owner、工作目录和会话分区，再按调用和正文摘要区分版本；只在同一浏览器配置和分区内恢复，不跨设备或分叉会话同步。清除站点数据会丢失草稿。归属不明时只保留在本页当前待答对象中；存储失败时新改动仅留在本页。这两种情况下均暂停批准，仍可退回或取消。
+
+发送后的意见与摘录会写入会话，有权读者可见，准入后进入模型上下文。提交时冻结该批，只有版本、请求、批次、内容摘要、入队消息、准入和修订结果都匹配，且 PTC 外层成功时，才清除该批未再编辑的内容。重连不会自动重发；其他端先答、冲突或回执不足时请核对本机副本。清除本机副本不会撤回已发送内容。
 
 ## Bash 工具
 
@@ -202,7 +240,16 @@ Host 操作边界提供 `listPersonas()`、`readDocument(id)`、`saveDocument(dr
 
 ## 安装
 
-本包是标准 DSH 第三方 Bundle，`package.json` 声明 `dsh.bundle.patch`。以下方式走同一条标准安装流程：
+**从源码安装前**，使用 Node.js 24 和 npm，在仓库根目录执行：
+
+```bash
+npm ci --ignore-scripts --legacy-peer-deps
+npm run build
+```
+
+确认 `dist/client.js` 已生成。Git 不跟踪该文件；不能假设 Git 安装会执行构建。推荐使用已构建的本地目录或包含该产物的发行包。修改 Client 源码或界面文案后要重新构建。已打包的发行物无需在安装时构建。
+
+本包通过 `package.json` 的 `dsh.bundle.patch` 声明补丁，可选择以下安装入口：
 
 - **桌面版 / Web 界面**：侧栏「插件」页 → 安装，填入安装 spec。
 - **Agent 工具**：调用 `plugin_manager` 的 `install_bundle`。
@@ -214,11 +261,11 @@ Host 操作边界提供 `listPersonas()`、`readDocument(id)`、`saveDocument(dr
 | GitHub 仓库 | `github:fqscfqj/dsh-meteo-plugin-kit` |
 | Git URL | `git+https://github.com/fqscfqj/dsh-meteo-plugin-kit.git` |
 
-安装即默认启用，作用于该 profile 下的所有会话。`plugin_manager` 工具操作需要 `danger-full-access` 权限或当次审批。若 profile 中仍启用旧名称的 Bundle，先移除旧包，再安装本包并重新加载；不要同时启用两套，以免重复挂载 Shell 行、PTC 组件或人格面板。
+安装作用于整个 profile，增强审阅默认开启。`plugin_manager` 操作需要 `danger-full-access` 权限或当次审批。不要同时启用旧包和本包，以免重复挂载。
 
-从本地目录安装时以 pnpm `link:` 接入，peer dependencies WARN 属预期现象，这些 peer 由 DSH 运行时提供。GitHub 或 Git URL 安装为复制安装。安装是 profile 级配置，重新加载或重启后生效。
+本地目录通过 pnpm `link:` 接入，GitHub 或 Git URL 使用复制安装。DSH 提供宿主 peer。请查看插件管理器的应用结果与警告，按提示完成生效步骤；已有安装重复添加同一来源不等于应用更新。本地链接的补丁改变后，需让 DSH 重新组合配置。用新会话核对目标预设的 `/plan` 审阅卡和人格菜单。
 
-在任意会话的 Bash 工具中验证：
+在提供 Bash 的会话中验证：
 
 ```bash
 echo "$DSH_COREUTILS_BASH"; command -v ls; ls --version
@@ -247,6 +294,7 @@ echo "$DSH_COREUTILS_BASH"; command -v ls; ls --version
 
 ```bash
 npm test                         # 组件行为、装配契约与补丁校验
+npm pack --dry-run               # 核对 Client 产物、Host 模块、补丁和双语资源
 npm run test:runtime             # 运行时解析与真实 Bash / Coreutils 执行
 npm run test:pwsh                # 原生 PowerShell 可用性自检
 node scripts/probe.mjs           # 在受控 PATH 下探测 Bash 与 Coreutils
@@ -258,18 +306,20 @@ Bash 命令使用 Bash 语法及 Git Bash/MSYS2 的路径约定。Microsoft Core
 
 ## 兼容性
 
-`package.json` 通过 `engines.dsh` 声明兼容 `^0.4.0-alpha.1`。包括 `@deepseek-ai/dsh-tool-fs-search` 在内的 `@deepseek-ai/dsh-*` 包由宿主提供，peer 范围为 `^0.4.0-alpha.1`；`@deepseek-ai/cordis` 为 `~4.2.2-alpha.3`，`@deepseek-ai/schemastery` 为 `^3.20.2-alpha.3`。`zod` 是 Persona 组件的运行依赖。范围外的 DSH 版本会在安装或启动时被 `incompatible-version` 拒绝。
+`package.json` 声明 `engines.dsh: ^0.4.0-rc.1`、Cordis `~4.3.0`，Plan、LLM 和 UserQuestions 的宿主 peer 为 `^0.4.0-rc.1`。增强审阅针对 DSH Desktop `0.4.0-rc.1` 的 Web Client。组件只读该版本控制器内部的 `exitTool` 注册表核对工具身份，无法确认时保留原生审阅。版本范围不等于所有版本都经过验证。
 
-预设补丁整行替换内置预设的 `config`，调整 Shell 相关行和 `ptc` 的 `tool-fs-search` 行。预设 `order` 与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5），且不覆盖 `chat`。DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)。
+预设补丁整行替换内置预设的 `config`，调整 Shell、计划审阅和 `ptc` 的 `tool-fs-search` 行。预设 `order` 与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5），不覆盖 `chat`。DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)。
 
 ## 开发
 
-三组实现分别位于 `components/bash`、`components/ptc`、`components/persona`。`tests` 按相同职责分组，并由装配测试核对公开入口、补丁挂载、Client 标识与跨组件导入边界。
+实现与测试按组件分组。`npm test` 和 `npm pack --dry-run` 会先构建同一个 Client 产物，请串行运行。补丁测试核对发行默认值，运行时各预设应为 `native`。
 
 - `tests/bash/unit.test.mjs`、`tests/bash/runtime-smoke.mjs`、`tests/bash/pwsh-smoke.mjs` — Bash 运行时解析、参数行为、真实执行与原生 PowerShell 可用性。
 - `tests/ptc/schema.test.mjs`、`tests/ptc/grep.test.mjs` — 外部 JSON Schema 归一化、字面量转义、参数互斥与正则兼容。
 - `tests/ptc/runtime-smoke.mjs` — 在 DSH 桌面版的 Bash 中执行 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs`，通过独立的 `run_code` 和实际 ripgrep 验证搜索，无需修改 profile。
 - `tests/persona/persona.test.mjs` — 人格文件解析、目录覆盖与热刷新、命令与投影折叠、Agent 作用域覆盖生命周期、插件装配与监听清理。
+- `tests/plan/*.test.mjs` — 双题协议、Markdown 源码定位、投递失效、草稿隔离及回执投影。
+- `tests/plan/runtime-smoke.mjs` — 在 DSH Desktop 的 Bash 执行 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/plan/runtime-smoke.mjs`。独立 Cordis Context 使用宿主控制器与工具流水线验证 `standard`、`cordis`、`ptc`，以替身提供 Agent、会话和答复端。真实 Gateway、多端权限、界面与预设切换需在安装后单独验收。
 - `tests/assembly/bundle.test.mjs`、`tests/assembly/patch.test.mjs` — 包清单、公开入口、组件导入边界、Client 契约、显示资源和补丁结构。
 - `scripts/probe.mjs` — 在受控 PATH 下探测 Bash 与 Coreutils。
 - `scripts/load-installed.mjs` — 使用 `DSH_PROFILE_DIR` 从已安装 profile 加载 Bash 执行器入口。

@@ -12,13 +12,15 @@ const pkg = JSON.parse(read('package.json'))
 
 test('manifest keeps one package with explicit component entries', () => {
   assert.equal(pkg.name, 'dsh-meteo-plugin-kit')
-  assert.equal(pkg.version, '2.0.1')
+  assert.equal(pkg.version, '2.1.0')
   assert.equal(pkg.type, 'module')
   assert.equal(pkg.main, './components/persona/anchor.js')
   assert.deepEqual(pkg.exports, {
     '.': './components/persona/anchor.js',
     './persona': './components/persona/index.js',
-    './client': './components/persona/client.js',
+    './client': './dist/client.js',
+    './plan': './components/plan/index.js',
+    './plan/locale/*.json': './components/plan/locale/*.json',
     './ptc': './components/ptc/index.js',
     './ptc/search': './components/ptc/search.js',
     './bash/executor': './components/bash/executor.js',
@@ -38,6 +40,13 @@ test('manifest keeps one package with explicit component entries', () => {
   assert.equal(pkg.dsh.client.immediately, true)
   assert.deepEqual(pkg.dsh.client.inject, ['@deepseek-ai/dsh-client-ui-model-selection'])
   assert.ok(pkg.dependencies.zod)
+  assert.ok(pkg.dependencies['@noble/hashes'])
+  for (const peer of ['dsh-llm', 'dsh-plan-mode', 'dsh-user-questions', 'dsh-tools']) {
+    assert.ok(pkg.peerDependencies[`@deepseek-ai/${peer}`])
+  }
+  for (const file of ['components/plan/*.js', 'components/plan/client/*.js', 'components/plan/locale/*.json', 'dist/client.js']) {
+    assert.ok(pkg.files.includes(file))
+  }
   assert.ok(pkg.peerDependencies['@deepseek-ai/dsh-tool-fs-search'])
   assert.ok(pkg.engines.dsh)
   for (const rel of ['cordis.patch.yml', 'README.md', 'README.en.md', 'icon.svg', 'locale/*.json', 'components/bash/*.js', 'components/bash/locale/*.json', 'components/ptc/*.js', 'components/ptc/locale/*.json', 'components/persona/*.js', 'components/persona/locale/*.json', 'components/persona/personas/*.md']) {
@@ -66,6 +75,8 @@ test('runtime modules pass syntax checks', () => {
     'components/persona/catalog.js',
     'components/persona/state.js',
     'components/persona/client.js',
+    'components/plan/index.js', 'components/plan/review.js', 'components/plan/projection.js',
+    'dist/client.js',
   ]
   for (const rel of files) {
     const result = spawnSync(process.execPath, ['--check', path.join(root, rel)], { encoding: 'utf8' })
@@ -74,9 +85,9 @@ test('runtime modules pass syntax checks', () => {
 })
 
 test('components import only their own implementation and DSH packages', () => {
-  for (const component of ['bash', 'ptc', 'persona']) {
+  for (const component of ['bash', 'ptc', 'persona', 'plan']) {
     const dir = path.join(root, 'components', component)
-    for (const name of fs.readdirSync(dir).filter((entry) => entry.endsWith('.js'))) {
+    for (const name of fs.readdirSync(dir, { recursive: true }).filter((entry) => entry.endsWith('.js'))) {
       const file = path.join(dir, name)
       const source = fs.readFileSync(file, 'utf8')
       for (const match of source.matchAll(/(?:from\s+|import\s*\()\s*['"]([^'"]+)['"]/g)) {
@@ -91,7 +102,8 @@ test('components import only their own implementation and DSH packages', () => {
 
 test('client bundle uses the package id and persona projection contract', () => {
   const client = read('components/persona/client.js')
-  assert.match(client, /id: 'dsh-meteo-plugin-kit'/)
+  assert.match(client, /export function installPersona/)
+  assert.ok(!client.includes('__ModuleLoader__'))
   assert.match(client, /useProjection\('coreutilsPersona'\)/)
   assert.match(client, /\/coreutils-persona off/)
   assert.match(client, /\/coreutils-persona on'\)/)
@@ -115,24 +127,37 @@ test('client bundle uses the package id and persona projection contract', () => 
 
 function loadClientRunCommand(execute) {
   let definition
-  vm.runInNewContext(read('components/persona/client.js'), {
+  const artifact = read(pkg.exports['./client'])
+  assert.ok(!artifact.includes('@deepseek-ai/dsh-client-'))
+  vm.runInNewContext(artifact, {
+    TextEncoder, TextDecoder,
     window: {
       __ModuleLoader__: {
         load(value) {
+          assert.equal(definition, undefined)
           definition = value
         },
       },
     },
-  }, { filename: 'components/persona/client.js' })
+  }, { filename: pkg.exports['./client'] })
   assert.equal(definition.id, 'dsh-meteo-plugin-kit')
 
+  let requires = 0
   const plugin = definition.factory((id) => {
+    requires++
     assert.equal(id, 'react')
     return {}
   })
+  assert.equal(requires, 1)
+  assert.deepEqual([...plugin.inject], ['slots', 'locale', 'sessions'])
 
   let paneRegistration
+  const slots = new Map()
   plugin.apply({
+    on(event, callback) {
+      assert.equal(event, 'connection/reset')
+      assert.equal(typeof callback, 'function')
+    },
     effect(callback) {
       callback()
     },
@@ -146,6 +171,7 @@ function loadClientRunCommand(execute) {
         callback()
       },
       register(options) {
+        slots.set(options.name, options)
         if (options.name === 'conversation.input.model.pane') paneRegistration = options
         return () => {}
       },
@@ -158,6 +184,11 @@ function loadClientRunCommand(execute) {
     },
   })
 
+  const composer = slots.get('conversation.composer')
+  assert.equal(composer.priority, -0.5)
+  assert.equal(composer.select({}), null)
+  assert.equal(slots.get('conversation.input.dock').id, 'meteo-plan-comments')
+  assert.equal(slots.has('conversation.plan-review.actions'), false)
   return paneRegistration.inject('session-test').runCommand
 }
 
@@ -202,7 +233,7 @@ test('display metadata names each visible function in plain language', () => {
     zh: {
       'locale/zh.json': {
         title: 'meteo的插件库',
-        description: '为 DSH 增加 Coreutils Bash 终端、PTC 工具参数修复与会话人格提示词。',
+        description: '为 DSH 增加 Coreutils Bash 终端、PTC 工具修复、会话人格提示词和可选的计划审阅。',
       },
       'components/persona/locale/zh.json': {
         title: '人格提示词',
@@ -220,7 +251,7 @@ test('display metadata names each visible function in plain language', () => {
     en: {
       'locale/en.json': {
         title: 'meteo的插件库',
-        description: 'A DSH plugin library that adds a Coreutils Bash terminal, PTC tool-parameter fixes and session persona prompts.',
+        description: 'Adds a Coreutils Bash terminal, PTC tool fixes, persona prompts and optional plan reviews to DSH.',
       },
       'components/persona/locale/en.json': {
         title: 'Persona prompts',
@@ -239,6 +270,18 @@ test('display metadata names each visible function in plain language', () => {
   for (const languages of Object.values(expected)) {
     for (const [rel, meta] of Object.entries(languages)) {
       assert.deepEqual(JSON.parse(read(rel)), { meta })
+    }
+  }
+})
+
+test('plan dictionaries match and include reader and composer labels', () => {
+  const zh = JSON.parse(read('components/plan/locale/zh.json'))
+  const en = JSON.parse(read('components/plan/locale/en.json'))
+  assert.deepEqual(Object.keys(zh.ui).sort(), Object.keys(en.ui).sort())
+  for (const { meta, ui } of [zh, en]) {
+    assert.ok(meta.title && meta.description && ui.approve && ui.send && ui.cancel && ui.rebind && ui.privacy)
+    for (const filename of ['viewer.js', 'composer.js']) {
+      for (const [, key] of read(`components/plan/client/${filename}`).matchAll(/\b(?:t|button)\('([a-zA-Z]+)'/g)) assert.ok(ui[key], key)
     }
   }
 })

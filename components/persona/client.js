@@ -1,7 +1,4 @@
-window.__ModuleLoader__.load({
-  id: 'dsh-meteo-plugin-kit',
-  factory(require) {
-    const React = require('react')
+export function installPersona(ctx, React) {
     const h = React.createElement
 
     const PANE_KEY = 'coreutils-persona'
@@ -1334,9 +1331,6 @@ window.__ModuleLoader__.load({
       })
     }
 
-    return {
-      inject: ['slots', 'locale', 'sessions'],
-      apply(ctx) {
         ctx.effect(() => {
           const disposeZh = ctx.locale.register(LOCALE_NS, 'zh', ZH)
           const disposeEn = ctx.locale.register(LOCALE_NS, 'en', EN)
@@ -1372,7 +1366,4 @@ window.__ModuleLoader__.load({
             requestPersona: requestPersonaDocument,
           }),
         }, PersonaEditorOverlay))
-      },
-    }
-  },
-})
+}

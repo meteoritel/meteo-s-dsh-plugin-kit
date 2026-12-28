@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { projection } from '../../components/plan/projection.js'
+import { digest, feedbackText, planRef, RECEIPT_PREFIX } from '../../components/plan/protocol.js'
+
+const plan = '# Private details\r\n'
+const ref = planRef('s', 'c', plan)
+const requestId = 'r.' + crypto.randomUUID()
+const batchId = crypto.randomUUID()
+const messageId = 'm'
+const text = feedbackText({ batchId, requestId, ref, comments: [], instruction: 'private opinion' })
+const message = { id: messageId, source: { kind: 'user' }, role: 'user', content: [{ type: 'text', text }] }
+const revision = { ref, requestId, batchId, messageId, feedbackDigest: digest(text), outcome: 'revision' }
+const approval = { ref, requestId, outcome: 'approved' }
+const start = { type: 'turn/start', data: { turn: 1 } }
+const call = { type: 'tool/call', data: { name: 'exit_plan_mode', arguments: JSON.stringify({ plan }), turn: 1, callId: 'c' } }
+const queued = { type: 'agent/inbox/spliced', data: { target: 'next-step', inserted: [message] } }
+const admitted = { type: 'user/message', data: message }
+const block = receipt => ({ type: 'text', text: RECEIPT_PREFIX + JSON.stringify(receipt) })
+const error = { code: 'PLAN_REVISION_REQUESTED' }
+
+function result(receipt, { id = 'c', isError = false, content = [block(receipt)], sourceId = id } = {}) {
+  return { type: 'tool/result', data: { message: { source: { kind: 'tool', callId: sourceId }, toolCallId: id,
+    content, isError }, ...isError && { error } } }
+}
+
+function replay(...events) {
+  const init = projection.init({ id: 's', agentPreset: 'standard' })
+  const state = [start, ...events].reduce((prev, event, index) => projection.apply(prev, { ...event, seq: index + 1 }), init)
+  projection.stateSchema.parse(JSON.parse(JSON.stringify(state)))
+  const view = projection.wire.viewSchema.parse(projection.wire.view(state))
+  assert.doesNotMatch(JSON.stringify(view), /Private details|private opinion|rawDigest|batches/)
+  return view.reviews[0]
+}
+
+test('native revision requires its own receipt, queue and exact admission in order', () => {
+  const revise = result(revision, { isError: true })
+  assert.equal(replay(call, queued, queued, revise, admitted).admitted, true)
+  assert.equal(replay(call, queued, revise, admitted).outcome, 'revision')
+  assert.equal(replay(call, queued, revise).admitted, false)
+  assert.equal(replay(call, queued, admitted, revise).outcome, 'unconfirmed')
+  assert.equal(replay(call, queued, revise, { ...admitted, data: { ...message, id: 'other' } }).admitted, false)
+  assert.equal(replay(call, queued, revise, { ...admitted, data: { ...message, content: [{ type: 'text', text: text + ' ' }] } }).admitted, false)
+  for (const events of [[call, revise, admitted], [call, queued, result(revision), admitted],
+    [call, queued, result({ ...revision, batchId: crypto.randomUUID() }, { isError: true }), admitted],
+    [call, queued, revise, revise, admitted], [call, queued, result(approval)]]) {
+    assert.notEqual(replay(...events).outcome, 'revision')
+  }
+})
+
+test('orphan, duplicate, wrong version, error and contradictory receipts never approve', () => {
+  const approved = result(approval)
+  assert.equal(replay(approved), undefined)
+  assert.equal(replay(call, approved).outcome, 'approved')
+  assert.equal(replay(call, result({ ...approval, outcome: 'dismissed' })).outcome, 'dismissed')
+  for (const events of [[call, approved, approved], [call, call, approved], [call, result(approval, { sourceId: 'x' })],
+    [call, result(approval, { isError: true })], [call, result(approval, { content: [block(approval), block(approval)] })],
+    [call, result({ ...approval, ref: planRef('s', 'c', '# Changed') })], [call, result({ ...approval, batchId })],
+    [call, result(approval, { content: [{ type: 'text', text: 'Plan approved' }] })]]) {
+    assert.notEqual(replay(...events).outcome, 'approved')
+  }
+})
+
+test('PTC joins the exact dispatched child with its outer program and preserves failure', () => {
+  const data = { name: 'exit_plan_mode', subCallId: 'c', rootCallId: 'parent', parentCallId: 'parent', arguments: { plan } }
+  const begin = { type: 'tool/ptc-dispatch-start', data }
+  const child = { type: 'tool/ptc-dispatch', data: { ...data, isError: true, error, content: [block(revision)] } }
+  const outer = result(null, { id: 'parent', content: [] })
+  assert.equal(replay(begin, queued, child).outerPending, true)
+  const row = replay(begin, queued, child, outer, admitted)
+  assert.equal(row.outcome, 'revision')
+  assert.equal(row.outerPending, false)
+  assert.equal(row.admitted, true)
+  assert.equal(replay(begin, queued, child, result(null, { id: 'parent', isError: true }), admitted).outcome, 'failed')
+  assert.equal(replay(begin, queued, child, outer, outer, admitted).outcome, 'unconfirmed')
+  for (const change of [{ arguments: { plan: '# Other' } }, { parentCallId: 'x' }, { rootCallId: 'x' }]) {
+    assert.equal(replay(begin, queued, { ...child, data: { ...child.data, ...change } }, outer).outcome, 'unconfirmed')
+  }
+})
+
+test('unrelated events and internal command epochs do not publish new views', () => {
+  const state = projection.init({ id: 's' })
+  assert.equal(projection.wire.summary, false)
+  assert.equal(projection.apply(state, { type: 'step/start' }), state)
+  for (const event of [start, { type: 'plan/mode', data: { active: false } },
+    { type: 'command/run', data: { name: 'plan' } }]) {
+    assert.equal(projection.apply(state, { ...event, seq: 1 }).view, state.view)
+  }
+})

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "meteo的插件库",
-    "description": "A DSH plugin library that adds a Coreutils Bash terminal, PTC tool-parameter fixes and session persona prompts."
+    "description": "Adds a Coreutils Bash terminal, PTC tool fixes, persona prompts and optional plan reviews to DSH."
   }
 }
