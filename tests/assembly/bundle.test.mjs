@@ -193,7 +193,8 @@ function loadClientRunCommand(execute) {
   })
 
   assert.equal(slots.has('conversation.composer'), false)
-  assert.equal(slots.get('conversation.input.dock').id, 'dsh-meteo-plugin-kit:plan')
+  assert.equal(slots.has('conversation.input.dock'), false)
+  assert.equal(slots.get('conversation.chat.turnTail').id, 'dsh-meteo-plugin-kit:plan')
   assert.equal(tab.kind, 'meteo-plan-file')
   assert.equal(slots.get('sidebar.right.pane.tab').key, tab.id)
   assert.equal(slots.has('conversation.plan-review.actions'), false)
@@ -282,12 +283,13 @@ test('display metadata names each visible function in plain language', () => {
   }
 })
 
-test('plan dictionaries match and include reader and dock labels', () => {
+test('plan dictionaries match and include reader and entry labels', () => {
   const zh = JSON.parse(read('components/plan/locale/zh.json'))
   const en = JSON.parse(read('components/plan/locale/en.json'))
   assert.deepEqual(Object.keys(zh.ui).sort(), Object.keys(en.ui).sort())
   for (const { meta, ui } of [zh, en]) {
-    assert.ok(meta.title && meta.description && ui.approve && ui.revise && ui.conflict && ui.rebind && ui.privacy)
+    assert.ok(meta.title && meta.description && ui.approve && ui.revise && ui.conflict && ui.rebind && ui.cardMeta && ui.open)
+    assert.ok(!('privacy' in ui))
     for (const filename of ['viewer.js', 'card.js']) {
       for (const [, key] of read(`components/plan/client/${filename}`).matchAll(/\b(?:t|button)\('([a-zA-Z]+)'/g)) assert.ok(ui[key], key)
     }

@@ -79,7 +79,13 @@ function mountViewer(props) {
     click(predicate) {
       const node = find(tree, predicate)
       assert.ok(node, 'clickable element not found')
-      node.props.onClick({ stopPropagation() {} })
+      node.props.onClick({ stopPropagation() {}, currentTarget: { closest: () => null } })
+      tree = draw()
+    },
+    change(predicate, value) {
+      const node = find(tree, predicate)
+      assert.ok(node, 'editable element not found')
+      node.props.onChange({ target: { value } })
       tree = draw()
     },
   }
@@ -140,4 +146,45 @@ test('clicking a highlight opens one floating comment bubble that closes without
   assert.doesNotMatch(opened, /mp-inline-comments/)
   view.click(element => element.type === 'button' && element.props['aria-label'] === 'closeBubble')
   assert.doesNotMatch(view.html(), /mp-comment-float|mp-comment-bubble/)
+})
+
+test('the comments panel opens and closes from its toggle', () => {
+  const source = 'Hello world\n'
+  const start = source.indexOf('world')
+  const anchor = anchorAt(source, start, start + 5)
+  const view = mountViewer({
+    source, comments: [{ id: 'c1', status: 'open', ...anchor, body: 'Keep this word' }],
+    onChange() {}, onQuote: () => true, t: key => key, readOnly: false,
+  })
+  assert.doesNotMatch(view.html(), /mp-comments-list/)
+  const toggle = element => element.type === 'button' && element.props.className === 'mp-comments-toggle'
+  view.click(toggle)
+  assert.match(view.html(), /class="mp-comments-list"/)
+  assert.match(view.html(), /<article class="mp-comment">/)
+  view.click(toggle)
+  assert.doesNotMatch(view.html(), /mp-comments-list/)
+})
+
+test('GitHub alerts render as labeled callouts without leaking the marker', () => {
+  const output = render('# Title\n\n> [!NOTE]\n> Keep **this**\n')
+  assert.match(output, /class="mp-alert mp-alert-note"/)
+  assert.match(output, /class="mp-alert-label">NOTE<\/div>/)
+  assert.match(output, /<strong><span>this<\/span><\/strong>/)
+  assert.doesNotMatch(output, /\[!NOTE\]/)
+})
+
+test('the block comment button opens a composer and submits the trimmed body as a new comment', () => {
+  let saved = []
+  const view = mountViewer({
+    source: 'Hello world\n', comments: [],
+    onChange: comments => { saved = comments }, onQuote: () => true, t: key => key, readOnly: false,
+  })
+  view.click(element => element.props?.className === 'mp-block-comment')
+  assert.match(view.html(), /class="mp-comment-composer"/)
+  view.change(element => element.type === 'textarea' && element.props['aria-label'] === 'comment', '  Looks good  ')
+  view.click(element => element.type === 'button' && String(element.props.className).includes('mp-composer-submit'))
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].body, 'Looks good')
+  assert.equal(saved[0].quote, 'Hello world')
+  assert.doesNotMatch(view.html(), /mp-comment-composer/)
 })

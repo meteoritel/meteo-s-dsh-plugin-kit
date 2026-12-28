@@ -14,7 +14,7 @@ const decisionSchema = feedbackSchema.extend({
 const viewSchema = z.strictObject({
   phase: z.enum(['drafting', 'pending_approval', 'revision_requested', 'approved_executing', 'execution_ended', 'withdrawn']),
   planId: z.uuidv4().nullable(), title: z.string(), revision: revisionSchema.nullable(),
-  queued: z.uuidv4().nullable(), submitted: z.boolean(), exitReady: z.boolean(),
+  queued: z.uuidv4().nullable(), submitted: z.boolean(), exitReady: z.boolean(), turn: z.int().nonnegative().nullable(),
 })
 const stateSchema = z.strictObject({
   active: z.boolean(), owner: z.string().nullable(), view: viewSchema,
@@ -27,7 +27,7 @@ const stateSchema = z.strictObject({
 function initial() {
   return {
     active: false, owner: null, outer: null, calls: [], queue: null, queuedAt: null, history: [],
-    view: { phase: 'withdrawn', planId: null, title: '', revision: null, queued: null, submitted: false, exitReady: false },
+    view: { phase: 'withdrawn', planId: null, title: '', revision: null, queued: null, submitted: false, exitReady: false, turn: null },
   }
 }
 
@@ -47,7 +47,7 @@ function changeMode(state, active) {
   if (active === state.active) return state
   if (active) {
     const cycle = pinned(state.view) ? initial() : state
-    return update({ ...cycle, active }, { phase: 'drafting', submitted: false, exitReady: false })
+    return update({ ...cycle, active }, { phase: 'drafting', submitted: false, exitReady: false, turn: null })
   }
   const phase = state.view.exitReady ? 'pending_approval' : 'withdrawn'
   return update({ ...state, active, outer: null }, { phase, submitted: false, exitReady: false })
@@ -116,7 +116,7 @@ function track(state, message, admitted, placement = null) {
 }
 
 export const projection = {
-  key: 'meteoPlanFile', stateVersion: 2, stateSchema, init: initial,
+  key: 'meteoPlanFile', stateVersion: 3, stateSchema, init: initial,
   apply(state, event) {
     const { type, data } = event
     switch (type) {
@@ -154,7 +154,7 @@ export const projection = {
         if (next.outer || data.reason.kind !== 'completed') {
           return update({ ...next, outer: null }, { submitted: false, exitReady: false })
         }
-        return update(next, { exitReady: true })
+        return update(next, { exitReady: true, turn: data.turn })
       }
       default: return state
     }

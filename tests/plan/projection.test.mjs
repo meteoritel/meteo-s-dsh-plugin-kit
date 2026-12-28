@@ -81,7 +81,7 @@ test('state and wire round-trip through JSON at every prefix without leaking int
     const parsed = projection.stateSchema.parse(JSON.parse(JSON.stringify(state)))
     assert.deepEqual(parsed, state)
     const wire = projection.wire.viewSchema.parse(projection.wire.view(parsed))
-    assert.deepEqual(Object.keys(wire).sort(), ['exitReady', 'phase', 'planId', 'queued', 'revision', 'submitted', 'title'])
+    assert.deepEqual(Object.keys(wire).sort(), ['exitReady', 'phase', 'planId', 'queued', 'revision', 'submitted', 'title', 'turn'])
   }
   assert.equal(state.view.queued, state.queue.requestId)
 })
@@ -133,6 +133,7 @@ test('write, edit and submit advance only on successful matching results and exi
   assert.equal(result.view.exitReady, false)
   assert.equal(result.view.planId, planId)
   assert.equal(result.view.revision, rev(2))
+  assert.equal(result.view.turn, 1)
 })
 
 test('failed, mismatched or aborted submissions never become ready for approval', () => {
@@ -274,6 +275,7 @@ test('manual mode changes withdraw or resume the same plan and a pinned plan sta
   assert.equal(view.phase, 'drafting')
   assert.equal(view.planId, planId)
   assert.equal(view.revision, rev(2))
+  assert.equal(view.turn, null)
   ;({ view } = replay([...created, mode(true), mode(false)]))
   assert.equal(view.phase, 'withdrawn')
   assert.equal(view.planId, planId)
