@@ -40,10 +40,10 @@ export async function submitReview({ pending, review, store, action, draft, curr
     if (action !== 'cancel') {
       if (draft.frozen || !sameRef(draft.ref, review.ref)) return 'conflict'
       if (hasFeedback(draft)) {
-        if (action !== 'revise') return 'conflict'
+        if (action === 'approve' && !store.persistent) return 'conflict'
         try {
           batch = validateBatch({ v: 1, batchId: crypto.randomUUID(), requestId: review.requestId, ref: draft.ref,
-            decision: action, comments: draft.comments, ...draft.instruction.trim() && { instruction: draft.instruction } }, review)
+            decision: action, comments: draft.comments, ...draft.instruction.trim() && { instruction: draft.instruction } }, review, action)
         } catch { return 'invalid' }
         frozen = await store.freeze(draft, batch)
       } else if (!await store.checkClean(review.ref, action)) return 'conflict'
@@ -161,7 +161,7 @@ export function installPlan(ctx, React) {
     if (!matched && !rows.length && !drafts.length) return null
     return h('section', { className: 'meteo-plan', 'aria-label': t('title'), onKeyDown: event => event.stopPropagation() },
       h('style', null, styles),
-      !store.persistent && h('p', { role: 'status' }, t(store.failed ? 'storageFailed' : 'memory')),
+      !store.persistent && h('p', { className: 'mp-notice', role: 'status' }, t(store.failed ? 'storageFailed' : 'memory')),
       matched && h(Card, { ...props, key: review.requestId, review, drafts, connection }),
       (rows.length || drafts.length) > 0 && h(History, { ...props, rows, drafts, review }))
   }
@@ -225,31 +225,46 @@ export function installPlan(ctx, React) {
         onQuote: text => props.inputActions.insertQuote(text) })
     }
     const title = review.source.trim().split('\n', 1)[0].replace(/^#\s+/, '')
-    return h('section', null,
-      h('div', { className: 'mp-row' }, h('strong', null, title),
-        h('button', { type: 'button', ref: toggle, 'aria-expanded': expanded, onClick: () => expand(!expanded) },
-          t(expanded ? 'collapse' : 'expand')), h('span', null, `${t('comments')} ${draft.comments.length}`)),
-      h('small', { role: 'status' }, `${reviewStatus(t, row, !closed && !submitted.has(matched))} · ${currentMode(t, plan)}`),
-      expanded && h('div', { onKeyDown: event => {
-        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) { expand(false); toggle.current.focus() }
+    return h('section', { className: 'mp-review-card' },
+      h('header', { className: 'mp-card-header' },
+        h('div', { className: 'mp-card-heading' },
+          h('span', { className: 'mp-kicker' }, t('title')),
+          h('h2', { className: 'mp-card-title' }, title),
+          h('span', { className: 'mp-comment-count' }, `${draft.comments.length} ${t('comments')}`)),
+        h('button', { type: 'button', className: 'mp-collapse', ref: toggle, 'aria-expanded': expanded,
+          onClick: () => expand(!expanded) }, t(expanded ? 'collapse' : 'expand'))),
+      h('div', { className: 'mp-status-line', role: 'status' },
+        h('span', { className: 'mp-status-dot' }),
+        h('span', null, reviewStatus(t, row, !closed && !submitted.has(matched))),
+        h('span', { className: 'mp-status-divider' }, '·'),
+        h('span', null, currentMode(t, plan))),
+      expanded && h('div', { className: 'mp-card-content', onKeyDown: event => {
+        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+          expand(false); toggle.current.focus()
+        }
       } },
-      prior.length > 0 && !readOnly && h('label', null, t('previous'), ' ',
-        h('select', { value: previousId, onChange: e => choose(e.target.value) },
-          h('option', { value: '' }, t('choose')),
-          prior.map(item => h('option', { key: item.id, value: item.id }, `${item.ref.callId} · ${item.comments.length}`)))),
-      previous ? h(Resource, { ...props, target: previous.ref, render: reader }) : reader(null)),
-      !conflict && h('textarea', { rows: 2, value: draft.instruction, readOnly, 'aria-label': t('instruction'),
-        placeholder: t('instruction'), onChange: event => change({ instruction: event.target.value }) }),
-      conflict && h('p', { role: 'alert' }, t(frozen ? 'frozen' : 'copies')),
-      incomplete && !readOnly && h('p', { role: 'status' }, t('emptyComment')),
-      dirty && !conflict && h('small', null, t('privacy')),
-      h('div', { className: 'mp-row mp-actions' },
-        h('button', { type: 'button', disabled: locked, onClick: () => send('cancel') }, t('cancel')),
-        !conflict && h('button', { type: 'button', disabled: locked || !!editing || incomplete, onClick: () => send('revise') },
-          t(dirty ? 'send' : 'revise')),
-        !conflict && !dirty && store.persistent && h('button', { type: 'button', disabled: locked || !!editing,
-          onClick: () => send('approve') }, t('approve'))),
-      (closed || message) && h('p', { role: 'status' }, t(closed && !submitted.has(matched) ? 'expired' : message || 'busy')))
+        prior.length > 0 && !readOnly && h('label', { className: 'mp-previous-select' }, t('previous'),
+          h('select', { value: previousId, onChange: e => choose(e.target.value) },
+            h('option', { value: '' }, t('choose')),
+            prior.map(item => h('option', { key: item.id, value: item.id }, `${item.ref.callId} · ${item.comments.length}`)))),
+        h('div', { className: 'mp-document' },
+          previous ? h(Resource, { ...props, target: previous.ref, render: reader }) : reader(null)),
+        !conflict && h('label', { className: 'mp-feedback' },
+          h('span', { className: 'mp-feedback-label' }, t('instruction')),
+          h('textarea', { rows: 2, value: draft.instruction, readOnly, 'aria-label': t('instruction'),
+            placeholder: t('instruction'), onChange: event => change({ instruction: event.target.value }) })),
+        conflict && h('p', { className: 'mp-error', role: 'alert' }, t(frozen ? 'frozen' : 'copies')),
+        incomplete && !readOnly && h('p', { className: 'mp-inline-notice', role: 'status' }, t('emptyComment')),
+        dirty && !conflict && h('p', { className: 'mp-privacy' }, t('privacy'))),
+      h('footer', { className: 'mp-actions' },
+        h('button', { type: 'button', className: 'mp-button mp-button-quiet', disabled: locked, onClick: () => send('cancel') },
+          t('cancel')),
+        !conflict && h('button', { type: 'button', className: 'mp-button mp-button-secondary',
+          disabled: locked || !!editing || incomplete, onClick: () => send('revise') }, t(dirty ? 'send' : 'revise')),
+        !conflict && store.persistent && h('button', { type: 'button', className: 'mp-button mp-button-primary',
+          disabled: locked || !!editing || incomplete, onClick: () => send('approve') }, t(dirty ? 'approveWithFeedback' : 'approve'))),
+      (closed || message) && h('p', { className: 'mp-delivery-status', role: 'status' },
+        t(closed && !submitted.has(matched) ? 'expired' : message || 'busy')))
   }
 
   function Resource({ target, sessionId, useResource, render, t }) {
@@ -274,26 +289,29 @@ export function installPlan(ctx, React) {
       try { await store.remove(draft); report(false) } catch { report(true) }
       ask(null)
     }
-    return h('details', null,
+    return h('details', { className: 'mp-history' },
       h('summary', null, `${t('history')} · ${t('comments')} ${drafts.reduce((n, d) => n + d.comments.length, 0)}`),
-      !review && h('small', null, currentMode(t, plan)),
-      error && h('p', { role: 'alert' }, t('conflict')),
+      !review && h('small', { className: 'mp-history-mode' }, currentMode(t, plan)),
+      error && h('p', { className: 'mp-error', role: 'alert' }, t('conflict')),
       entries.reverse().map(({ ref, row }) => {
         const copies = drafts.filter(draft => sameRef(draft.ref, ref))
         const liveCopy = review && sameRef(review.ref, ref)
         const id = JSON.stringify([ref.callId, ref.revision])
-        return h('section', { className: 'mp-comment', key: id },
-          h('button', { type: 'button', onClick: () => show(open === id ? null : id), 'aria-expanded': open === id },
+        return h('section', { className: 'mp-history-entry', key: id },
+          h('button', { type: 'button', className: 'mp-history-toggle', onClick: () => show(open === id ? null : id),
+            'aria-expanded': open === id },
             `${row ? '#' + row.seq : ref.callId} · ${ref.revision.slice(0, 8)} · ${reviewStatus(t, row)}`),
-          copies.length > 0 && !liveCopy && h('p', null, t(row?.outcome && row.outcome !== 'submitted' ? 'unconfirmedLocal' : 'local')),
+          copies.length > 0 && !liveCopy && h('p', { className: 'mp-history-note' },
+            t(row?.outcome && row.outcome !== 'submitted' ? 'unconfirmedLocal' : 'local')),
           open === id && h(Resource, { ...props, target: ref, render: source => source !== null &&
             h(Viewer, { source, planRef: ref, comments: copies.flatMap(d => d.comments.map(c => ({ ...c, id: d.id + c.id }))),
               t, readOnly: true }) }),
-          copies.map((draft, i) => h('div', { className: 'mp-comment', key: draft.id },
+          copies.map((draft, i) => h('div', { className: 'mp-history-draft', key: draft.id },
             h('strong', null, `${t(draft.frozen ? 'frozen' : 'local')} ${i + 1}`),
             draft.comments.map(c => h('p', { key: c.id, title: c.quote }, `L${c.range.startLine} · ${c.body}`)),
             draft.instruction && h('p', null, draft.instruction),
-            (!liveCopy || (copies.length > 1 && !draft.frozen)) && h('button', { type: 'button', onClick: () => remove(draft) },
+            (!liveCopy || (copies.length > 1 && !draft.frozen)) && h('button', { type: 'button', className: 'mp-button mp-button-quiet',
+              onClick: () => remove(draft) },
               t(confirm === draft ? 'confirmDelete' : 'clear')))))
       }))
   }

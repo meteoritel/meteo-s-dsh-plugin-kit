@@ -131,7 +131,7 @@
             config:
               mode: enhanced
               toolPolicy: prompt
-              approveWithComments: false
+              approveWithComments: true
       - id: compaction
         name: cordis:group
         group: true
@@ -280,7 +280,7 @@
             config:
               mode: enhanced
               toolPolicy: prompt
-              approveWithComments: false
+              approveWithComments: true
       - id: compaction
         name: cordis:group
         group: true
@@ -498,7 +498,7 @@
             config:
               mode: enhanced
               toolPolicy: prompt
-              approveWithComments: false
+              approveWithComments: true
       - id: compaction
         name: cordis:group
         group: true

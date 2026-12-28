@@ -14,7 +14,9 @@ function reconcile(draft, reviews) {
   if (!draft.frozen) return draft
   const { batch, feedbackDigest } = draft.frozen
   const row = reviews.find(review => sameRef(review.ref, batch.ref))
-  if (!row || row.requestId !== batch.requestId || row.outcome !== 'revision' || row.outerPending ||
+  const outcome = batch.decision === 'approve' ? 'approved' : 'revision'
+  if (!row || (row.decision ?? 'revise') !== (batch.decision ?? 'revise') || row.requestId !== batch.requestId ||
+      row.outcome !== outcome || row.outerPending ||
       row.batchId !== batch.batchId || row.feedbackDigest !== feedbackDigest || !row.messageId || !row.queued || !row.admitted) return draft
   const comments = draft.comments.filter(comment => !batch.comments.some(sent =>
     sent.id === comment.id && sent.body === comment.body && sent.range.start === comment.range.start && sent.range.end === comment.range.end))

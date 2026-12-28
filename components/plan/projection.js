@@ -2,12 +2,13 @@ import { z } from 'zod'
 import { digest, parseFeedback, planRef, RECEIPT_PREFIX, refSchema, requestSchema, sameRef } from './protocol.js'
 
 const delivery = {
-  batchId: z.uuidv4(), messageId: z.string().min(1), feedbackDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  decision: z.enum(['approve', 'revise']).optional(), batchId: z.uuidv4(), messageId: z.string().min(1),
+  feedbackDigest: z.string().regex(/^[a-f0-9]{64}$/),
 }
 const identity = { requestId: requestSchema, ref: refSchema }
 const receipt = z.union([
   z.strictObject({ ...identity, outcome: z.enum(['approved', 'revision', 'dismissed']) }),
-  z.strictObject({ ...identity, ...delivery, outcome: z.literal('revision') }),
+  z.strictObject({ ...identity, ...delivery, outcome: z.enum(['approved', 'revision']) }),
 ])
 const reviewSchema = z.strictObject({
   ref: refSchema, seq: z.int(), rootCallId: z.string().optional(), parentCallId: z.string().optional(),
@@ -58,7 +59,8 @@ function readReceipt(content) {
 }
 
 function matchesDelivery(row, key) {
-  return row.requestId === key.requestId && row.batchId === key.batchId && row.messageId === key.messageId &&
+  return (row.decision ?? 'revise') === (key.decision ?? 'revise') && row.requestId === key.requestId &&
+    row.batchId === key.batchId && row.messageId === key.messageId &&
     row.feedbackDigest === key.feedbackDigest && sameRef(row.ref, key.ref)
 }
 
@@ -110,7 +112,7 @@ function trackMessage(state, message, admission) {
 }
 
 export const projection = {
-  key: 'meteoPlanReview', stateVersion: 2, stateSchema,
+  key: 'meteoPlanReview', stateVersion: 3, stateSchema,
   init: header => ({ sessionId: header.id, preset: header.agentPreset ?? null, epoch: 0, turn: null,
     calls: [], batches: [], view: { active: false, reviews: [] } }),
   apply(state, event) {

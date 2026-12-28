@@ -72,7 +72,7 @@ for (const id of ['standard', 'ptc', 'cordis', 'minimal']) {
   const group = preset.split('      - id: planning\n')[1].split(/^      - id:/m)[0]
   assert(group.startsWith("        name: cordis:group\n        group: true\n        isolate:\n          planMode: true\n        config:\n          - id: plan-mode\n            name: '@deepseek-ai/dsh-plan-mode'\n"), `${id}: native controller must own planning`)
   assert(group.match(/^          - id:/gm).length === 2, `${id}: unexpected controller or wrapper`)
-  assert(group.endsWith('          - id: meteo-plan\n            name: dsh-meteo-plugin-kit/plan\n            config:\n              mode: enhanced\n              toolPolicy: prompt\n              approveWithComments: false\n'), `${id}: enhanced review must sit beside the controller`)
+  assert(group.endsWith('          - id: meteo-plan\n            name: dsh-meteo-plugin-kit/plan\n            config:\n              mode: enhanced\n              toolPolicy: prompt\n              approveWithComments: true\n'), `${id}: enhanced review must sit beside the controller`)
 }
 
 expectLeafCount('tool-plugin-manager', 3).forEach((block) => assert(block.includes('profileContext'), 'profile plugin-manager tools must be gated by profileContext'))

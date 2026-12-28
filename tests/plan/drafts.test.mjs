@@ -67,6 +67,21 @@ test('partition, concurrent edit and page-only isolation', async () => {
   a.close(); b.close(); page.close(); failed.close()
 })
 
+test('approved execution batch clears only after its message is admitted', async () => {
+  const store = createDraftStore(partition, new IDBFactory())
+  const batch = { v: 1, ref, batchId: crypto.randomUUID(), requestId: 'r.' + crypto.randomUUID(),
+    decision: 'approve', comments: [], instruction: 'edit in place' }
+  const saved = await store.save({ ...emptyDraft(ref), instruction: batch.instruction })
+  const sent = await store.freeze(saved, batch)
+  const row = { ...batch, outcome: 'approved', messageId: 'm', queued: true, admitted: true,
+    feedbackDigest: sent.frozen.feedbackDigest, outerPending: false }
+  await store.reconcile([{ ...row, decision: 'revise' }])
+  assert.equal(store.snapshot()[0].frozen.batch.batchId, batch.batchId)
+  await store.reconcile([row])
+  assert.deepEqual(store.snapshot(), [])
+  store.close()
+})
+
 test('a failed freeze refreshes the competing version without overwriting it or losing persistence', async () => {
   const factory = new IDBFactory()
   const first = createDraftStore(partition, factory)

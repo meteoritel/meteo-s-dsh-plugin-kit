@@ -50,26 +50,26 @@ Root `locale/*.json` files provide the bundle title and description. Module `loc
   config:
     mode: enhanced
     toolPolicy: prompt
-    approveWithComments: false
+    approveWithComments: true
 ```
 
 - This is a Host preset setting, not a browser toggle. A preset override replaces the entire `config`. Preserve the other plugins, native controller, isolation group, and YAML anchors. Neither `minimal` nor `chat` mounts this component.
 - Finish or explicitly cancel pending reviews before switching. Apply the complete updated bundle configuration in DSH, then **start a new session** with the target preset. Existing sessions can retain the previous revision. To revert, set `native` and verify the original single question in a new session. Reverting preserves history and local drafts and does not retract sent feedback.
-- `toolPolicy: prompt` keeps the native prompt guidance; it does not enforce a read-only sandbox. `restricted` prevents component activation. Setting `approveWithComments` to `true` logs a warning but does not enable approval with feedback.
+- `toolPolicy: prompt` keeps the native prompt guidance; it does not enforce a read-only sandbox. `restricted` prevents component activation. `approveWithComments` controls whether approval may include execution notes and is enabled by default.
 
 ### Review and give feedback
 
 1. Start planning with `/plan <task>` or `/计划`. Commands, attachments, the plan indicator, and permission prompts remain native. The enhanced card handles only a matching live request in a root session where you can answer. `/plan off` exits manually or cancels a pending change; it never approves a plan.
 2. Select text or switch to **Source** and choose lines. Check the excerpt, then add a comment. Click a comment to jump to its source, edit it, or delete it. Confirm before copying comments from an older draft; select a new range manually if the match is ambiguous. **Quote in input** only inserts text into the regular draft. It does not send anything or submit feedback.
-3. For comments or an overall instruction, choose **Send feedback and revise** and review the new plan. Fill in or delete blank comments. Each batch allows up to 32 comments, 2,000 UTF-16 units per comment or instruction, and 48 KiB of UTF-8 for the feedback field including anchors. Shorten oversized feedback; it is never truncated.
-4. With no feedback, choose **Request revision** or, once local drafts have been checked, **Approve without feedback**. **Cancel review** never approves. Collapsing the plan does not cancel. Only the native controller commits the exit; neither a disappearing card nor an answer acknowledgement proves that plan mode ended.
+3. For a small change, add comments or an overall note and choose **Approve and execute with note**. The plan is already approved; the note enters the next model context so it can update the existing plan document in place and execute directly without another plan approval. Fill in or delete empty comments. Each batch allows up to 32 comments, 2,000 UTF-16 units per comment or instruction, and 48 KiB of UTF-8 for the feedback field including anchors. Shorten oversized feedback; it is never truncated.
+4. When the plan itself needs review, choose **Send feedback and rewrite** or **Send back for rewrite**; the model must submit a new plan for approval. With no feedback, choose **Approve and execute**. **Cancel review** never approves. Collapsing the plan does not cancel. Only the native controller commits the exit; neither a disappearing card nor an answer acknowledgement proves that plan mode ended.
 5. Open **Review history and local drafts** to check the decision per revision, whether feedback was queued or admitted, and the current session mode separately. History has no approval action. A revision in `ptc` raises `PLAN_REVISION_REQUESTED`. If the outer program does not catch it, the program fails and the draft remains even if feedback was queued. Check history before sending anything again.
 
 ### Drafts and privacy
 
 Unsent comments, excerpts, and instructions stay local. When ownership is known, IndexedDB partitions drafts by page origin, owner, working directory, and session, then identifies versions by call and content digest. Recovery requires the same browser profile and partition. Drafts do not sync across devices or session forks. Clearing site data removes them. With unknown ownership, edits last only for the current delivery on this page. If storage fails, new edits stay on this page only. Both cases pause approval but still allow revision or cancellation.
 
-Sent feedback and excerpts are visible to session readers and enter model context on admission. Submission freezes a batch. Only unchanged edits from that batch are cleared when the revision, request, batch, digest, queued message, admission, and revision result match and any outer PTC program succeeds. Reconnection never resends feedback. Check local copies if another client answers first, edits conflict, or confirmation is missing. Removing a local copy does not retract sent feedback.
+Sent feedback and excerpts are visible to session readers and enter model context on admission. Submission freezes a batch. Only unchanged edits from that batch are cleared when the revision, request, batch, digest, queued message, admission, and approval or revision result match and any outer PTC program succeeds. Reconnection never resends feedback. Check local copies if another client answers first, edits conflict, or confirmation is missing. Removing a local copy does not retract sent feedback.
 
 ## Bash tool
 

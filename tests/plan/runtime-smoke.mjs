@@ -221,6 +221,24 @@ async function run(presetName) {
     block()
     await boundary(agent)
     assert.equal(controller.get(agent).active, true)
+    response = ({ questions }) => {
+      const requestId = requestOf(questions)
+      return encodeAnswer(requestId, 'approve', { v: 1, requestId, batchId: crypto.randomUUID(), decision: 'approve',
+        ref: planRef(agent.id, questions[0].intent.callId, plan), comments: [], instruction: 'Apply the small approved edit and execute.' })
+    }
+    const notedApproval = await execute(agent, 'approve-with-note')
+    assert.equal(notedApproval.value?.approved, true, JSON.stringify(notedApproval))
+    const noteMessage = agent.session.events.filter(event => event.type === 'agent/inbox/spliced').flatMap(event => event.data.inserted)
+      .find(message => message.content[0]?.text.startsWith('The plan is approved for execution.'))
+    assert.ok(noteMessage)
+    agent.session.append('user/message', noteMessage)
+    assert.equal(latest().outcome, 'approved')
+    assert.equal(latest().admitted, true)
+    assert.deepEqual(controller.get(agent), { active: true, pending: false })
+    assert.equal((await boundary(agent)).startsRequestSeries, true)
+    assert.equal(replay().view.active, false)
+    controller.set(agent, true)
+    await boundary(agent)
     if (ptc) {
       await execute(agent, 'outer-error')
       await boundary(agent)
@@ -234,7 +252,7 @@ async function run(presetName) {
     assert.equal((await boundary(agent)).startsRequestSeries, true)
     assert.equal(replay().view.active, false)
     assert.equal(pauses.size, 0)
-    assert.deepEqual(deliveries, [1, ...Array(ptc ? 6 : 5).fill(2)])
+    assert.deepEqual(deliveries, [1, ...Array(ptc ? 7 : 6).fill(2)])
     console.log(presetName, 'enhanced delivery, cancellation, replay and exit passed')
     controller.set(agent, true)
     await boundary(agent)

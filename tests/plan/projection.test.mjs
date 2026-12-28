@@ -8,7 +8,7 @@ const ref = planRef('s', 'c', plan)
 const requestId = 'r.' + crypto.randomUUID()
 const batchId = crypto.randomUUID()
 const messageId = 'm'
-const text = feedbackText({ batchId, requestId, ref, comments: [], instruction: 'private opinion' })
+const text = feedbackText({ batchId, requestId, ref, decision: 'revise', comments: [], instruction: 'private opinion' })
 const message = { id: messageId, source: { kind: 'user' }, role: 'user', content: [{ type: 'text', text }] }
 const revision = { ref, requestId, batchId, messageId, feedbackDigest: digest(text), outcome: 'revision' }
 const approval = { ref, requestId, outcome: 'approved' }
@@ -59,6 +59,20 @@ test('orphan, duplicate, wrong version, error and contradictory receipts never a
     [call, result(approval, { content: [{ type: 'text', text: 'Plan approved' }] })]]) {
     assert.notEqual(replay(...events).outcome, 'approved')
   }
+})
+
+test('approved execution notes require the matching queued message and successful approval receipt', () => {
+  const approvedBatch = { batchId: crypto.randomUUID(), requestId, ref, decision: 'approve', comments: [], instruction: 'private execution note' }
+  const approvedText = feedbackText(approvedBatch)
+  const approvedMessage = { id: 'approved-message', source: { kind: 'user' }, role: 'user', content: [{ type: 'text', text: approvedText }] }
+  const approved = { ref, requestId, outcome: 'approved', decision: 'approve', batchId: approvedBatch.batchId,
+    messageId: approvedMessage.id, feedbackDigest: digest(approvedText) }
+  const approvedQueued = { type: 'agent/inbox/spliced', data: { target: 'next-step', inserted: [approvedMessage] } }
+  const approvedAdmitted = { type: 'user/message', data: approvedMessage }
+  assert.equal(replay(call, approvedQueued, result(approved), approvedAdmitted).outcome, 'approved')
+  assert.equal(replay(call, result(approved)).outcome, 'unconfirmed')
+  assert.notEqual(replay(call, approvedQueued, result({ ...approved, decision: 'revise' }), approvedAdmitted).outcome, 'approved')
+  assert.notEqual(replay(call, approvedQueued, result(approved, { isError: true }), approvedAdmitted).outcome, 'approved')
 })
 
 test('PTC joins the exact dispatched child with its outer program and preserves failure', () => {

@@ -109,27 +109,31 @@ test('stale session after clean check or freeze never answers, restores unsent d
   assert.deepEqual([...first.calls, ...calls], [])
 })
 
-test('invalid feedback stays editable; uncertain delivery stays frozen without retry', async () => {
-  const { pending, review, store, send } = fixture()
+test('approval with feedback is sent directly; invalid feedback stays editable and uncertain delivery stays frozen', async () => {
+  const { pending, review, store, send, calls } = fixture()
   const draft = await store.save({ ...emptyDraft(review.ref), instruction: 'revise' })
-  assert.equal(await send('approve', draft), 'conflict')
-  assert.equal(await send('revise', { ...draft, instruction: 'x'.repeat(2001) }), 'invalid')
+  assert.equal(await send('approve', draft), 'sent')
+  assert.equal(decodeAnswer(calls.at(-1), review).outcome, 'approved')
+  const invalid = fixture()
+  const invalidDraft = await invalid.store.save({ ...emptyDraft(invalid.review.ref), instruction: 'revise' })
+  assert.equal(await invalid.send('revise', { ...invalidDraft, instruction: 'x'.repeat(2001) }), 'invalid')
   let attempts = 0
-  pending.answer = payload => {
+  invalid.pending.answer = payload => {
     attempts++
-    assert.deepEqual(decodeAnswer(payload, review).batch, store.snapshot()[0].frozen.batch)
+    assert.deepEqual(decodeAnswer(payload, invalid.review).batch, invalid.store.snapshot()[0].frozen.batch)
     throw new Error('offline')
   }
-  assert.equal(await send('revise', draft), 'unknown')
-  assert.equal(await send('revise', draft), 'busy')
+  assert.equal(await invalid.send('revise', invalidDraft), 'unknown')
+  assert.equal(await invalid.send('revise', invalidDraft), 'busy')
   assert.equal(attempts, 1)
-  assert.ok(store.snapshot()[0].frozen)
-  const redelivered = { ...pending }
+  assert.ok(invalid.store.snapshot()[0].frozen)
+  const redelivered = { ...invalid.pending }
   for (const action of ['revise', 'approve']) {
-    for (const copy of [draft, store.snapshot()[0], emptyDraft(review.ref)]) {
-      const result = await submitReview({ pending: redelivered, review, store, action, draft: copy, current: () => true })
+    for (const copy of [invalidDraft, invalid.store.snapshot()[0], emptyDraft(invalid.review.ref)]) {
+      const result = await submitReview({ pending: redelivered, review: invalid.review, store: invalid.store, action, draft: copy, current: () => true })
       assert.equal(result, 'conflict')
     }
   }
   assert.equal(attempts, 1)
+  store.close(); invalid.store.close()
 })

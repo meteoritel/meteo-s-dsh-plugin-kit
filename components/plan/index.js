@@ -9,7 +9,7 @@ export const inject = ['planMode', 'tools', 'userQuestions', 'agents', 'sessionP
 export const Config = Schema.object({
   mode: Schema.union(['native', 'enhanced']).default('native'),
   toolPolicy: Schema.union(['prompt', 'restricted']).default('prompt'),
-  approveWithComments: Schema.boolean().default(false),
+  approveWithComments: Schema.boolean().default(true),
 })
 
 export async function apply(ctx, config) {
@@ -25,8 +25,5 @@ export async function apply(ctx, config) {
     ctx.logger.warn('Plan: unknown controller; keeping native review / 控制器身份未知，保留原生审阅')
     return
   }
-  if (config.approveWithComments) {
-    ctx.logger.warn('Plan: feedback requires revision before approval / 带意见批准不可用，请先修订再批准')
-  }
-  installReview(ctx, handle, nativeTools)
+  installReview(ctx, handle, nativeTools, config)
 }

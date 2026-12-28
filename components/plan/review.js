@@ -13,7 +13,7 @@ function corroborates(result, outcome) {
   return outcome === 'approved' && !result.isError && result.value?.approved === true
 }
 
-export function installReview(ctx, handle, nativeTools) {
+export function installReview(ctx, handle, nativeTools, { approveWithComments = true } = {}) {
   const dispatch = new AsyncLocalStorage()
   const pending = new Map()
   const attempts = new WeakMap()
@@ -130,6 +130,9 @@ export function installReview(ctx, handle, nativeTools) {
     }
     requireLive(scope, signal)
     const { answer, outcome, batch } = decodeAnswer(reply, scope)
+    if (outcome === 'approved' && batch && !approveWithComments) {
+      throw new Error('Approval with comments is disabled / 带备注批准已禁用')
+    }
     const receipt = { requestId, ref, outcome }
     if (batch) {
       if (read(agent).batches.includes(batch.batchId)) throw new Error('Duplicate feedback batch')
@@ -140,7 +143,7 @@ export function installReview(ctx, handle, nativeTools) {
       const feedbackDigest = digest(text)
       if (!queued?.queued || queued.messageId !== message.id || queued.feedbackDigest !== feedbackDigest ||
           queued.requestId !== requestId || queued.batchId !== batch.batchId) throw new Error('Feedback queue write not confirmed')
-      Object.assign(receipt, { batchId: batch.batchId, messageId: message.id, feedbackDigest })
+      Object.assign(receipt, { decision: batch.decision, batchId: batch.batchId, messageId: message.id, feedbackDigest })
     }
     requireLive(scope, signal)
     scope.receipt = receipt

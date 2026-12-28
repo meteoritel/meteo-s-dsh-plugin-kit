@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
-import { anchorAt, decodeAnswer, digest, encodeAnswer, feedbackText, normalizePlan, planRef, reviewQuestions } from '../../components/plan/protocol.js'
+import { anchorAt, decodeAnswer, digest, encodeAnswer, feedbackText, normalizePlan, parseFeedback, planRef, reviewQuestions } from '../../components/plan/protocol.js'
 
 const plan = '\uFEFF# Plan\r\n\t🌷 test\r\n'
 const source = normalizePlan(plan)
@@ -43,7 +43,8 @@ test('revision batches keep source order, validate anchors and never forward aut
   const parsed = validate({})
   assert.deepEqual(parsed.batch.comments, [first, second])
   assert.deepEqual(parsed.answer.answers, [{ id: 'plan-review', selected: ['Keep planning'] }])
-  assert.doesNotMatch(feedbackText(parsed.batch), /"(decision|prefix|suffix|approved)"/)
+  assert.match(feedbackText(parsed.batch), /"decision":"revise"/)
+  assert.doesNotMatch(feedbackText(parsed.batch), /"(prefix|suffix|approved)"/)
   for (const patch of [{ comments: [] }, { comments: [first, first] }, { extra: true }, { requestId: 'r.' + crypto.randomUUID() },
     { ref: { ...ref, sessionId: 'other' } }, { decision: 'approve' }, { instruction: '  ' },
     { comments: Array.from({ length: 33 }, (_, i) => ({ ...first, id: String(i) })) },
@@ -55,6 +56,20 @@ test('revision batches keep source order, validate anchors and never forward aut
     assert.throws(() => validate({ comments: [{ ...first, ...patch }] }))
   }
   assert.throws(() => decode(encodeAnswer(requestId, 'approve', batch)))
+})
+
+test('approval batches carry execution notes without requesting a new plan', () => {
+  const batch = { v: 1, requestId, batchId: crypto.randomUUID(), ref, decision: 'approve', comments: [], instruction: 'Apply the small wording change.' }
+  const parsed = decode(encodeAnswer(requestId, 'approve', batch))
+  assert.equal(parsed.outcome, 'approved')
+  assert.equal(parsed.batch.decision, 'approve')
+  assert.deepEqual(parsed.answer.answers, [{ id: 'plan-review', selected: ['Approve'] }])
+  const message = { id: 'message', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: feedbackText(batch) }] }
+  assert.deepEqual(parseFeedback(message), {
+    decision: 'approve', requestId, ref, batchId: batch.batchId, messageId: 'message',
+    feedbackDigest: digest(message.content[0].text),
+  })
+  assert.throws(() => decode(encodeAnswer(requestId, 'approve', { ...batch, decision: 'revise' })))
 })
 
 test('ordinary custom feedback is revision-only; damaged protocol must not fall back', () => {
