@@ -141,14 +141,15 @@ MCP 工具的 `outputSchema` 在工具定义到达插件之前已由 `@deepseek-
 
 ### 使用方式
 
-- 打开输入框的模型选择菜单，点击「人格提示词」进入面板。
-- 面板提供会话级开关与全部可用人格预设。新会话默认开启并处于自动选择：使用当前生效的 `default` 文档，包内正文位于 `components/persona/personas/default.md`。选择任意其他 ID 后，该显式选择随会话事件保留；关闭再开启会恢复原来的自动或显式选择。开启后从下一次模型步骤的提示词组装边界起生效，关闭后恢复该预设原本的 `persona.prefix`。
+- 在主会话的输入框中打开模型选择菜单，点击「人格提示词」即可开关或切换人格。新会话默认开启，自动使用当前生效的 `default` 文档，包内正文位于 `components/persona/personas/default.md`。显式选择的 ID 随会话事件保留，关闭再开启会恢复原来的选择。
+- 同一棵代理树中的本地子代理（包括 `spawn`、`fork` 和多级子代理）共享根会话的开关和人格 ID。新建或恢复的子代理直接使用根会话的当前选择，不沿用自己的旧选择。普通会话分叉独立，外部执行后端不参与同步。
+- 每个代理按自己的预设决定是否注入。切换从各代理下一次组装提示词时生效，不中断生成，已组装的步骤及其重试仍使用原文。关闭后恢复各预设原本的 `persona.prefix`。
 - 面板第一行是「编辑人格文档」入口。点击后在根级覆盖层打开居中的模态 Markdown 编辑器，不依附于模型菜单的临时面板；点击菜单外可以关闭菜单，但不会关闭编辑弹窗或丢失草稿。编辑器头部下方固定显示「当前编辑文档」选择器，可直接在当前人格库的内置、导入和用户文档之间切换查看、修改或删除，正文滚动时选择器仍保持可见。切换只改变正在编辑的文件，不改变当前会话的生效人格。编辑器只包含文档名、展示标题、展示介绍和正文四个字段，不提供预览或模板语法。正文在宽裕的可滚动表单区中编辑，保存与删除固定在底部；不自动保存，也不跨页面刷新保留草稿。
 - 文档名在创建时输入，创建后作为稳定 ID 与文件名不可修改；正文原样保存，不解析 `{{...}}`。编辑全局人格库不依赖当前会话预设是否支持切换。点击遮罩不关闭弹窗；关闭、新建、切换文档或重新读取遇到未保存修改时先显示放弃确认，取消后内容、当前文档与选择器都不变，Escape 同样受此保护。保存失败或修订冲突保留草稿，只有保存成功或明确放弃才清除编辑内容。
 - 点击「保存」后写入规范用户库并立即刷新预设列表，无需等待会话事件或刷新页面。「新建」从空文档开始，新建文档不会自动切换当前会话的选择。编辑内置或导入文档并保存会生成同 ID 的用户覆盖，原只读文件不变。删除只对用户文档可用，采用编辑器内两步确认；删除用户覆盖后恢复同名的内置或导入版本，删除用户独有文档时沿用所选文件消失的回退规则。保存或删除遇到外部修改时保留编辑内容并提示重新读取。
 - 面板挂载、保存、删除以及窗口重新获得焦点时都会重新读取人格库；直接放入用户目录的有效预设同样会出现在列表中，无需重启插件。
-- 支持 `standard`、`ptc`、`cordis` 三个预设；`minimal`（`complete: true` 独占提示词）与 `chat` 不支持，面板会显示原因并禁用控件。
-- 斜杠命令：`/coreutils-persona on [id]`、`/coreutils-persona off`、`/coreutils-persona select <id>`。
+- `standard`、`ptc`、`cordis` 支持人格替换；`minimal`（`complete: true` 独占提示词）与 `chat` 不支持。支持替换的子代理菜单显示「跟随主会话」，可编辑人格文档，但不提供独立开关或选择列表。
+- 在根会话执行斜杠命令：`/coreutils-persona on [id]`、`/coreutils-persona off`、`/coreutils-persona select <id>`。
 - 开启状态下，显式选择的文件消失时会改用当前生效的 `default` 文档并保留原 ID；文件恢复后自动回到原选择。若当前没有 `default` 文档，则释放覆盖，恢复预设原人格，不生成代替文案。
 
 ### 配置与文件格式
@@ -191,12 +192,13 @@ Host 操作边界提供 `listPersonas()`、`readDocument(id)`、`saveDocument(dr
 
 ### 数据流与状态
 
-- Host 插件的核心依赖是 DSH 的 `sessionProjections`、`commands`、`systemPrompt` 与 `agents` 服务，可选使用 `webServer` 注册本地编辑路由，不引用 Bash 或 PTC。
+- Host 插件依赖 DSH 的 `sessionProjections`、`commands`、`systemPrompt` 与 `agents`。`subagents` 用于解析本地子代理归属，`webServer` 用于注册本地编辑路由；两者均为可选服务。普通会话不依赖子代理服务。
 - 补丁不覆写预设的 `persona` 行，也不向预设插入人格段。组件在 `agent.ctx`（Agent 作用域，优先级高于预设作用域）注册 `deployment:persona-prefix` 段，且只在开关开启、预设受支持、当前解析得到文档时注册；关闭、没有可用文档或预设不受支持时释放注册，让预设原本的 `persona.prefix` 自动生效，不使用硬编码回退文案，也不设置 `complete`。运行时注入与文档接口共用同一目录解析规则，Client 用同一优先级从即时读取的列表推导实际生效项与缺失项。
 - 开关操作通过内置远程命令入口执行 `/coreutils-persona`，写入标准 `command/run` 与 `command/done` 会话事件，不新增自定义事件类型。
 - 会话投影 `coreutilsPersona` 使用纯函数 reducer 维护 `{ preset, enabled, selectedPersonaId, pending }`。初始状态为开启且 `selectedPersonaId: null`，表示跟随库默认选择；只有配对命令以 `success` 结束才应用参数，并折叠 `agent-preset/selected` 跟踪当前预设。`stateVersion` 为 `4`，重启、resume 与 fork 可从会话日志重建；旧的投影检查点会被丢弃并重放，不需要迁移会话文件。Zod schema 校验状态与 wire 视图。
 - 投影通过 `wire.view` 只向 Client 推送纯会话状态 `{ preset, supported, enabled, selectedPersonaId }`，不读取目录快照；全局人格列表与文档正文都不进入会话事件或投影。Client 通过 `useProjection('coreutilsPersona')` 读取会话状态，并通过本地接口获取人格列表、推导 `effectivePersonaId` 与 `missingPersonaId`，因此保存、删除或外部写入用户目录后无需等待会话事件即可刷新界面。列表请求失败时保留已有列表，首次加载失败时显示重试；命令失败通过菜单宿主的 `reportFailure` 提示。
-- Host 监听 `agent/created`、`agent/disposed`、`session/event` 与人格目录快照变化，同步存活 Agent 的覆盖注册；插件卸载或停用时释放全部覆盖并关闭目录监听。
+- Host 在 `agent/created` 时将普通会话绑定到自身，在本地 `subagent/start` 发布时通过 `subagents.rootOf` 将子代理实例绑定到根。热加载时补绑已发布的实例。绑定不复制命令，也不改写子会话投影或日志。
+- `sessionProjections.onChanged` 通知根人格变化时，Host 同步同树的覆盖注册；子代理预设变化只检查自身，目录变化检查所有已绑定实例。关闭人格只释放覆盖，保留绑定；`agent/disposed` 解除绑定，插件卸载时释放全部覆盖、订阅和目录监听。
 
 ## 安装
 

@@ -9,7 +9,9 @@ window.__ModuleLoader__.load({
 
     const ZH = {
       title: '人格提示词',
-      toggleLabel: '本轮对话替换人格提示词',
+      toggleLabel: '替换本会话及子代理的人格提示词',
+      followsRoot: '跟随主会话',
+      followsRootHint: '子代理跟随主会话的人格设置。请在主会话中开启、关闭或切换人格。',
       on: '开启',
       off: '关闭',
       unsupported: '当前预设不支持',
@@ -61,7 +63,9 @@ window.__ModuleLoader__.load({
 
     const EN = {
       title: 'Persona prompt',
-      toggleLabel: 'Replace persona prompt in this session',
+      toggleLabel: 'Use persona for this session and its subagents',
+      followsRoot: 'Follows root',
+      followsRootHint: 'Manage this subagent’s persona in the root session.',
       on: 'On',
       off: 'Off',
       unsupported: 'Unsupported preset',
@@ -435,10 +439,12 @@ window.__ModuleLoader__.load({
 
     function PersonaMenuItem(props) {
       const view = props.useProjection('coreutilsPersona')
+      const isSubagent = props.useSession((session) => Boolean(session.subagent))
       const title = props.t('title')
       let rightText = props.t('off')
       if (!view) rightText = props.t('loading')
       else if (!view.supported) rightText = props.t('unsupported')
+      else if (isSubagent) rightText = props.t('followsRoot')
       else if (view.enabled) rightText = props.t('on')
 
       return h('button', {
@@ -1136,12 +1142,13 @@ window.__ModuleLoader__.load({
 
     function PersonaPane(props) {
       const view = props.useProjection('coreutilsPersona')
+      const isSubagent = props.useSession((session) => Boolean(session.subagent))
       const library = usePersonaLibrary(props.requestPersona)
       const [busy, setBusy] = React.useState(false)
-      const switchRef = React.useRef(null)
+      const initialFocus = React.useRef(null)
 
       React.useEffect(() => {
-        switchRef.current?.focus()
+        initialFocus.current?.focus()
       }, [])
 
       const run = (line) => {
@@ -1161,14 +1168,14 @@ window.__ModuleLoader__.load({
         return h('div', { style: { padding: '6px 8px', width: '100%', boxSizing: 'border-box' } }, h('span', { style: mutedText() }, props.t('loading')))
       }
 
-      const resolution = resolvePersonaLibraryState(view, library.personas)
+      const resolution = isSubagent ? null : resolvePersonaLibraryState(view, library.personas)
       const libraryReady = library.status === 'ready' || library.personas.length > 0
       const disabled = props.locked || busy || !view.supported
-      const missingSelected = view.enabled && libraryReady && resolution.missingPersonaId !== null
 
       const controls = [
         h('button', {
           key: 'editor',
+          ref: isSubagent ? initialFocus : null,
           type: 'button',
           role: 'menuitem',
           disabled: props.locked || !libraryReady,
@@ -1180,7 +1187,7 @@ window.__ModuleLoader__.load({
           },
           onClick: () => {
             if (props.locked || !libraryReady) return
-            openPersonaEditor(resolution.effectivePersonaId)
+            openPersonaEditor(resolution?.effectivePersonaId ?? null)
           },
         },
           h('span', { style: { alignItems: 'center', display: 'flex', gap: '6px' } },
@@ -1218,9 +1225,12 @@ window.__ModuleLoader__.load({
             }),
           ),
         ),
-        h('button', {
+      ]
+
+      if (!isSubagent) {
+        controls.push(h('button', {
           key: 'switch',
-          ref: switchRef,
+          ref: initialFocus,
           type: 'button',
           role: 'switch',
           'aria-checked': view.enabled,
@@ -1230,11 +1240,12 @@ window.__ModuleLoader__.load({
         },
           h('span', { style: { lineHeight: '18px' } }, props.t('toggleLabel')),
           renderSwitchTrack(view.enabled),
-        ),
-      ]
+        ))
+      }
 
-      if (!view.supported) {
-        controls.push(h('div', { key: 'unsupported', style: { ...mutedText(), padding: '2px 8px 6px' } }, props.t('unsupportedHint')))
+      if (!view.supported || isSubagent) {
+        const hint = view.supported ? 'followsRootHint' : 'unsupportedHint'
+        controls.push(h('div', { key: 'hint', style: { ...mutedText(), padding: '2px 8px 6px' } }, props.t(hint)))
       } else {
         controls.push(h('div', {
           key: 'list-label',
@@ -1290,7 +1301,7 @@ window.__ModuleLoader__.load({
           }
         }
 
-        if (missingSelected) {
+        if (view.enabled && libraryReady && resolution.missingPersonaId !== null) {
           controls.push(h('div', {
             key: 'missing',
             style: { ...mutedText('var(--dsw-alias-state-warn-primary)'), padding: '4px 8px' },

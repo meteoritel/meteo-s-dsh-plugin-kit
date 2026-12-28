@@ -520,57 +520,91 @@ test('override controller resolves automatic, explicit, and missing choices thro
   h.personas.set('default', { id: 'default', body: 'default {{literal}} body' })
   h.personas.set('alpha', { id: 'alpha', body: 'alpha {{literal}} body' })
 
-  h.controller.sync(agent)
+  h.controller.bind(agent, agent)
   assert.equal(h.activeDefs(agent).length, 1)
   assert.equal(h.activeDefs(agent)[0].name, PERSONA_SECTION_NAME)
   assert.equal(h.activeDefs(agent)[0].interpolate, false)
   assert.equal(h.activeDefs(agent)[0].text({ session: agent.session }), 'default {{literal}} body')
 
   h.states.get(agent.session).selectedPersonaId = 'alpha'
-  h.controller.sync(agent)
+  h.controller.syncSession(agent.session)
   assert.equal(h.activeDefs(agent)[0].text({ session: agent.session }), 'alpha {{literal}} body')
 
   h.personas.set('alpha', { id: 'alpha', body: 'alpha updated body' })
   assert.equal(h.activeDefs(agent)[0].text({ session: agent.session }), 'alpha updated body')
 
   h.states.get(agent.session).selectedPersonaId = 'vanished'
-  h.controller.sync(agent)
+  h.controller.syncSession(agent.session)
   assert.equal(h.activeDefs(agent).length, 1)
   assert.equal(h.activeDefs(agent)[0].text({ session: agent.session }), 'default {{literal}} body')
 
   h.states.get(agent.session).enabled = false
-  h.controller.sync(agent)
+  h.controller.syncSession(agent.session)
   assert.equal(h.activeDefs(agent).length, 0)
 
   h.states.get(agent.session).enabled = true
   h.states.get(agent.session).selectedPersonaId = 'alpha'
-  h.controller.sync(agent)
+  h.controller.syncSession(agent.session)
   assert.equal(h.activeDefs(agent).length, 1)
 
   h.states.get(agent.session).preset = 'minimal'
-  h.controller.sync(agent)
+  h.controller.syncSession(agent.session)
   assert.equal(h.activeDefs(agent).length, 0)
 
   h.states.get(agent.session).preset = 'cordis'
-  h.controller.sync(agent)
+  h.controller.syncSession(agent.session)
   assert.equal(h.activeDefs(agent).length, 1)
 
   h.personas.delete('default')
   h.states.get(agent.session).selectedPersonaId = 'vanished'
-  h.controller.sync(agent)
+  h.controller.syncAll()
   assert.equal(h.activeDefs(agent).length, 0, 'without a default document no replacement text is invented')
 
   h.personas.set('default', { id: 'default', body: 'default restored' })
   h.states.get(agent.session).selectedPersonaId = 'alpha'
-  h.controller.sync(agent)
+  h.controller.syncAll()
   assert.equal(h.activeDefs(agent).length, 1)
   h.controller.dispose()
   assert.equal(h.activeDefs(agent).length, 0)
 })
 
-function createFakePluginHost({ withWebServer = false } = {}) {
+test('catalog refresh releases and restores child sections without losing the root selection', () => {
+  const h = createSectionHarness()
+  const root = h.addAgent('root', 'standard', true, 'alpha')
+  const child = h.addAgent('child', 'cordis', false, 'beta')
+  h.personas.set('default', { body: 'fallback' })
+  h.personas.set('alpha', { body: 'first' })
+  h.controller.bind(root, root)
+  h.controller.bind(child, root)
+  const section = h.activeDefs(child)[0]
+  assert.equal(section.text(), 'first')
+  assert.equal(section.name, PERSONA_SECTION_NAME)
+  assert.equal(section.order, 0)
+  assert.equal(section.interpolate, false)
+
+  h.personas.set('alpha', { body: 'edited {{literal}}' })
+  assert.equal(section.text(), 'edited {{literal}}')
+  h.personas.delete('alpha')
+  h.controller.syncAll()
+  assert.equal(h.activeDefs(child)[0], section)
+  assert.equal(section.text(), 'fallback')
+
+  h.personas.delete('default')
+  h.controller.syncAll()
+  assert.equal(h.activeDefs(root).length, 0)
+  assert.equal(h.activeDefs(child).length, 0)
+  h.personas.set('alpha', { body: 'restored' })
+  h.controller.syncAll()
+  assert.equal(h.activeDefs(child)[0].text(), 'restored')
+  h.controller.dispose()
+  assert.ok(h.registrations.every((entry) => entry.disposed))
+})
+
+function createFakePluginHost({ withWebServer = false, withSubagents = false } = {}) {
   const effects = []
   const listeners = new Map()
+  const projectionListeners = new Set()
+  const owners = new Map()
   const agents = []
   const sections = []
   const routes = []
@@ -582,19 +616,21 @@ function createFakePluginHost({ withWebServer = false } = {}) {
 
   const ctx = {
     logger: () => ({ warn() {} }),
+    get: (key) => ctx[key],
     effect(fn) {
       const cleanup = fn()
       if (typeof cleanup === 'function') effects.push(cleanup)
     },
     sessionProjections: {
+      onChanged(listener) {
+        projectionListeners.add(listener)
+        return () => projectionListeners.delete(listener)
+      },
       async register(def) {
         host.projectionDef = def
+        host.projectionDisposed = false
         return {
-          stateOf(session) {
-            let state = def.init(session.header)
-            for (const event of session.events) state = def.apply(state, event)
-            return state
-          },
+          stateOf: host.stateOf,
           async dispose() {
             host.projectionDisposed = true
           },
@@ -631,6 +667,17 @@ function createFakePluginHost({ withWebServer = false } = {}) {
 
   host.ctx = ctx
   host.routes = routes
+  if (withSubagents) {
+    ctx.subagents = {
+      rootOf(agent) {
+        if (agent.session.header.origin !== 'subagent') return agent
+        if (!owners.has(agent)) {
+          throw Object.assign(new Error('Child is not published'), { code: 'UNAUTHORIZED' })
+        }
+        return owners.get(agent)
+      },
+    }
+  }
   if (withWebServer) {
     host.webServer = {
       register(route) {
@@ -641,8 +688,8 @@ function createFakePluginHost({ withWebServer = false } = {}) {
       },
     }
   }
-  host.addAgent = (id, preset) => {
-    const session = { id, header: { agentPreset: preset }, events: [] }
+  host.addAgent = (id, preset, { origin, parentSession, events = [] } = {}) => {
+    const session = { id, header: { agentPreset: preset, origin, parentSession }, events: [...events] }
     const agent = {
       id,
       session,
@@ -659,7 +706,17 @@ function createFakePluginHost({ withWebServer = false } = {}) {
       },
     }
     agents.push(agent)
+    host.emit('agent/created', { agent })
     return agent
+  }
+  host.publish = (child, root) => {
+    owners.set(child, root)
+    host.emit('subagent/start', { id: child.id, local: true, parentSessionId: child.session.header.parentSession })
+  }
+  host.disposeAgent = (agent) => {
+    agents.splice(agents.indexOf(agent), 1)
+    owners.delete(agent)
+    host.emit('agent/disposed', { agent })
   }
   host.stateOf = (session) => {
     let state = host.projectionDef.init(session.header)
@@ -672,17 +729,167 @@ function createFakePluginHost({ withWebServer = false } = {}) {
   }
   host.append = (agent, event) => {
     agent.session.events.push(event)
-    host.emit('session/event', agent.session, event)
+    for (const listener of projectionListeners) {
+      const view = host.projectionDef.wire.view(host.stateOf(agent.session))
+      listener(agent.session, PROJECTION_KEY, view, agent.session.events.length - 1)
+    }
   }
   host.runCommand = (agent, commandId, rawInput, kind = 'success') => {
     host.append(agent, { type: 'command/run', data: { commandId, name: COMMAND_NAME, args: ` ${rawInput}` } })
     host.append(agent, { type: 'command/done', data: { commandId, kind } })
   }
   host.cleanup = async () => {
-    for (const cleanup of effects.reverse()) await cleanup()
+    listeners.clear()
+    for (const cleanup of effects.splice(0).reverse()) await cleanup()
+    assert.equal(projectionListeners.size, 0)
   }
   return host
 }
+
+function createTreeFixture(t) {
+  const home = makeTempDir(t, 'persona-tree-')
+  const previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  const host = createFakePluginHost({ withSubagents: true })
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await host.cleanup()
+  })
+
+  const personaDir = path.join(home, 'imports')
+  writeAuthorPersona(personaDir, 'alpha.md', { id: 'alpha', name: 'Alpha', body: 'alpha body' })
+  writeAuthorPersona(personaDir, 'beta.md', { id: 'beta', name: 'Beta', body: 'beta body' })
+  return { host, personaDir }
+}
+
+test('local spawn and fork use the live root selection from their first published step', async (t) => {
+  const { host, personaDir } = createTreeFixture(t)
+  await apply(host.ctx, { personaDir })
+  const root = host.addAgent('root', 'standard')
+  host.runCommand(root, 'c1', 'on beta')
+  const prefix = [...root.session.events]
+  host.runCommand(root, 'c2', 'select alpha')
+
+  const child = host.addAgent('spawn', 'standard', { origin: 'subagent', parentSession: root.id })
+  const fork = host.addAgent('fork', 'ptc', { origin: 'subagent', parentSession: root.id, events: prefix })
+  for (const agent of [child, fork]) {
+    assert.equal(host.activeDefs(agent).length, 0, 'no child-local override before publication')
+    host.publish(agent, root)
+    assert.equal(host.activeDefs(agent).length, 1)
+    assert.equal(host.activeDefs(agent)[0].text(), 'alpha body')
+  }
+  const childCommand = host.commandDef.handler({ agent: child, rawInput: 'off' })
+  assert.equal(childCommand.kind, 'error')
+  assert.match(childCommand.text, /root session/)
+  const section = host.activeDefs(child)[0]
+  host.runCommand(root, 'c3', 'select beta', 'error')
+  assert.equal(section.text(), 'alpha body')
+  host.runCommand(root, 'c4', 'select beta')
+  assert.equal(host.activeDefs(child)[0], section)
+  assert.equal(section.text(), 'beta body')
+  assert.equal(host.activeDefs(fork)[0].text(), 'beta body')
+
+  host.runCommand(root, 'c5', 'off')
+  const late = host.addAgent('late', 'cordis', { origin: 'subagent', parentSession: root.id })
+  host.publish(late, root)
+  const tree = [root, child, fork, late]
+  for (const agent of tree) assert.equal(host.activeDefs(agent).length, 0)
+  host.runCommand(root, 'c6', 'on')
+  for (const agent of tree) {
+    assert.equal(host.activeDefs(agent).length, 1)
+    assert.equal(host.activeDefs(agent)[0].text(), 'beta body')
+  }
+  assert.deepEqual(child.session.events, [])
+  assert.deepEqual(fork.session.events, prefix)
+  assert.equal(host.stateOf(fork.session).selectedPersonaId, 'beta')
+})
+
+test('nested agents follow the runtime root without crossing ordinary forks or other trees', async (t) => {
+  const { host, personaDir } = createTreeFixture(t)
+  await apply(host.ctx, { personaDir })
+  const root = host.addAgent('root', 'standard')
+  host.runCommand(root, 'r1', 'on alpha')
+  const ordinaryFork = host.addAgent('ordinary', 'standard', { parentSession: root.id, events: root.session.events })
+  const otherRoot = host.addAgent('other', 'standard')
+  host.runCommand(otherRoot, 'o1', 'on beta')
+  const otherChild = host.addAgent('other-child', 'ptc', { origin: 'subagent', parentSession: otherRoot.id })
+  host.publish(otherChild, otherRoot)
+
+  const parent = host.addAgent('parent', 'standard', { origin: 'subagent', parentSession: root.id })
+  host.publish(parent, root)
+  host.disposeAgent(parent)
+  const nested = host.addAgent('nested', 'cordis', { origin: 'subagent', parentSession: parent.id })
+  host.publish(nested, root)
+  assert.equal(host.activeDefs(nested)[0].text(), 'alpha body')
+  host.runCommand(root, 'r2', 'off')
+  assert.equal(host.activeDefs(nested).length, 0)
+  assert.equal(host.activeDefs(ordinaryFork)[0].text(), 'alpha body')
+  assert.equal(host.activeDefs(otherRoot)[0].text(), 'beta body')
+  assert.equal(host.activeDefs(otherChild)[0].text(), 'beta body')
+  host.runCommand(root, 'r3', 'on beta')
+  assert.equal(host.activeDefs(nested)[0].text(), 'beta body')
+  assert.equal(host.activeDefs(parent).length, 0)
+  assert.equal(host.activeDefs(ordinaryFork)[0].text(), 'alpha body')
+})
+
+test('preset support is evaluated on the target, independently of the root preset', async (t) => {
+  const { host, personaDir } = createTreeFixture(t)
+  await apply(host.ctx, { personaDir })
+  const root = host.addAgent('root', 'standard')
+  host.runCommand(root, 'c1', 'on alpha')
+  const child = host.addAgent('child', 'minimal', { origin: 'subagent', parentSession: root.id })
+  host.publish(child, root)
+  assert.equal(host.activeDefs(child).length, 0)
+  host.append(child, { type: 'agent-preset/selected', data: { agentPreset: 'standard' } })
+  assert.equal(host.activeDefs(child)[0].text(), 'alpha body')
+  host.append(root, { type: 'agent-preset/selected', data: { agentPreset: 'minimal' } })
+  assert.equal(host.activeDefs(root).length, 0)
+  assert.equal(host.activeDefs(child)[0].text(), 'alpha body')
+  host.append(child, { type: 'agent-preset/selected', data: { agentPreset: 'chat' } })
+  assert.equal(host.activeDefs(child).length, 0)
+})
+
+test('reload binds published children, waits for publication and discards cold instances', async (t) => {
+  const { host, personaDir } = createTreeFixture(t)
+  const root = host.addAgent('root', 'standard')
+  host.runCommand(root, 'c1', 'on alpha')
+  const meta = { origin: 'subagent', parentSession: root.id }
+  const child = host.addAgent('child', 'standard', meta)
+  host.publish(child, root)
+  const pending = host.addAgent('pending', 'standard', meta)
+  await apply(host.ctx, { personaDir })
+  assert.equal(host.activeDefs(child)[0].text(), 'alpha body')
+  assert.equal(host.activeDefs(pending).length, 0)
+  host.emit('subagent/start', { id: 'remote', parentSessionId: root.id, local: false })
+  host.publish(pending, root)
+  assert.equal(host.activeDefs(pending)[0].text(), 'alpha body')
+
+  host.disposeAgent(child)
+  assert.equal(host.activeDefs(child).length, 0)
+  host.runCommand(root, 'c2', 'select beta')
+  const resumed = host.addAgent(child.id, 'standard', { ...meta, events: child.session.events })
+  host.publish(resumed, root)
+  assert.equal(host.activeDefs(resumed)[0].text(), 'beta body')
+  host.runCommand(root, 'c3', 'off')
+  await host.cleanup()
+  await apply(host.ctx, { personaDir })
+  assert.equal(host.activeDefs(resumed).length, 0)
+  host.runCommand(root, 'c4', 'on')
+  assert.equal(host.activeDefs(child).length, 0)
+  assert.equal(host.activeDefs(resumed)[0].text(), 'beta body')
+  assert.equal(host.activeDefs(pending).length, 1)
+  await host.cleanup()
+  for (const agent of [root, pending, resumed]) assert.equal(host.activeDefs(agent).length, 0)
+})
+
+test('reload does not swallow unrelated ownership errors', async (t) => {
+  const { host, personaDir } = createTreeFixture(t)
+  host.addAgent('child', 'standard', { origin: 'subagent', parentSession: 'root' })
+  const failure = new Error('Unexpected ownership failure')
+  host.ctx.subagents.rootOf = () => { throw failure }
+  await assert.rejects(apply(host.ctx, { personaDir }), (error) => error === failure)
+})
 
 async function invokePersonaHttp(handler, {
   method = 'POST',
@@ -747,9 +954,9 @@ test('plugin apply writes the canonical user library, selects any source, and fa
   assert.equal(host.projectionDef.key, PROJECTION_KEY)
   assert.equal(host.projectionDef.stateVersion, STATE_VERSION)
   assert.equal(host.commandDef.name, COMMAND_NAME)
-  assert.equal(host.commandDef.handler({ rawInput: 'on missing' }).kind, 'error')
-  assert.equal(host.commandDef.handler({ rawInput: 'on alpha' }).kind, 'success')
-  assert.equal(host.commandDef.handler({ rawInput: 'bad' }).kind, 'error')
+  assert.equal(host.commandDef.handler({ agent: existing, rawInput: 'on missing' }).kind, 'error')
+  assert.equal(host.commandDef.handler({ agent: existing, rawInput: 'on alpha' }).kind, 'success')
+  assert.equal(host.commandDef.handler({ agent: existing, rawInput: 'bad' }).kind, 'error')
   assert.equal(host.activeDefs(existing).length, 1)
   assert.equal(host.activeDefs(existing)[0].text({ session: existing.session }), defaultBody)
   assert.equal(host.stateOf(existing.session).selectedPersonaId, null)
@@ -768,7 +975,7 @@ test('plugin apply writes the canonical user library, selects any source, and fa
 
   const gamma = await userStore.save({ id: 'gamma', name: 'Gamma', body: 'gamma body' }, null)
   const gammaDeadline = Date.now() + 3000
-  while (host.commandDef.handler({ rawInput: 'select gamma' }).kind !== 'success' && Date.now() < gammaDeadline) {
+  while (host.commandDef.handler({ agent: existing, rawInput: 'select gamma' }).kind !== 'success' && Date.now() < gammaDeadline) {
     await delay(60)
   }
   host.runCommand(existing, 'c2', 'select gamma')
@@ -828,12 +1035,11 @@ test('plugin apply writes the canonical user library, selects any source, and fa
   assert.equal(host.activeDefs(existing).length, 1)
 
   const created = host.addAgent('s2', 'cordis')
-  host.emit('agent/created', { agent: created })
   assert.equal(host.activeDefs(created)[0].text({ session: created.session }), defaultBody)
   host.runCommand(created, 'c6', 'select beta')
   assert.equal(host.activeDefs(created)[0].text({ session: created.session }), 'beta body')
 
-  host.emit('agent/disposed', { agent: created })
+  host.disposeAgent(created)
   assert.equal(host.activeDefs(created).length, 0)
 
   await host.cleanup()

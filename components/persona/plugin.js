@@ -9,12 +9,17 @@ import { createPersonaOverrideController } from './runtime.js'
 import { UserPersonaStore } from './store.js'
 import {
   COMMAND_NAME,
+  PROJECTION_KEY,
   createPersonaProjection,
   parsePersonaCommandArgs,
 } from './state.js'
 
 export const name = 'meteo-persona'
 export const inject = ['sessionProjections', 'commands', 'systemPrompt', 'agents']
+
+function isSubagent(agent) {
+  return agent.session.header.origin === 'subagent'
+}
 
 function resolveUserDir(rawDir) {
   if (typeof rawDir !== 'string' || rawDir.trim() === '') return null
@@ -56,9 +61,12 @@ export async function apply(ctx, config = {}) {
 
   ctx.commands.register({
     name: COMMAND_NAME,
-    description: 'Toggle or select the injected persona prompt for this session',
+    description: 'Toggle or select the persona prompt for this session and its local subagents',
     input: { hint: 'on [id] | off | select <id>' },
-    handler: ({ rawInput }) => {
+    handler: ({ agent, rawInput }) => {
+      if (isSubagent(agent)) {
+        return { kind: 'error', text: 'Change the persona in the root session.' }
+      }
       let parsed
       try {
         parsed = parsePersonaCommandArgs(rawInput)
@@ -78,22 +86,27 @@ export async function apply(ctx, config = {}) {
     resolvePersona: (selectedPersonaId) => catalog.resolve(selectedPersonaId),
   })
 
-  const syncVisibleAgents = () => {
-    for (const agent of ctx.agents.list()) overrides.sync(agent)
-  }
-
-  const unsubscribeCatalog = catalog.subscribe(syncVisibleAgents)
+  const unsubscribeCatalog = catalog.subscribe(overrides.syncAll)
+  const unsubscribeProjection = ctx.sessionProjections.onChanged((session, key) => {
+    if (key === PROJECTION_KEY) overrides.syncSession(session)
+  })
   ctx.effect(() => () => {
+    unsubscribeProjection()
     unsubscribeCatalog()
     overrides.dispose()
   })
 
-  ctx.on('agent/created', ({ agent }) => overrides.sync(agent))
-  ctx.on('agent/disposed', ({ agent }) => overrides.remove(agent))
-  ctx.on('session/event', (session, event) => {
-    if (event.type !== 'command/done' && event.type !== 'agent-preset/selected') return
-    const agent = ctx.agents.get(session.id)
-    if (agent !== undefined) overrides.sync(agent)
+  // A local child has no runtime owner until subagent/start publishes it.
+  ctx.on('agent/created', ({ agent }) => {
+    if (!isSubagent(agent)) overrides.bind(agent, agent)
+  })
+  ctx.on('agent/disposed', ({ agent }) => overrides.unbind(agent))
+  ctx.on('subagent/start', (info) => {
+    if (!info.local) return
+    const subagents = ctx.get('subagents')
+    if (!subagents) return
+    const child = ctx.agents.get(info.id)
+    overrides.bind(child, subagents.rootOf(child))
   })
 
   ctx.inject(['webServer'], (webCtx) => {
@@ -106,5 +119,22 @@ export async function apply(ctx, config = {}) {
     }))
   })
 
-  syncVisibleAgents()
+  const subagents = ctx.get('subagents')
+  for (const agent of ctx.agents.list()) {
+    if (!isSubagent(agent)) {
+      overrides.bind(agent, agent)
+      continue
+    }
+    if (!subagents) continue
+
+    let root
+    try {
+      root = subagents.rootOf(agent)
+    } catch (error) {
+      // Hot loading can observe a child between creation and publication.
+      if (error?.code === 'UNAUTHORIZED') continue
+      throw error
+    }
+    overrides.bind(agent, root)
+  }
 }
