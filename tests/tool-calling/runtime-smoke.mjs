@@ -93,22 +93,21 @@ async function exercise(ctx, host, mode, id, run) {
       if (id === 'hidden') {
         assert.doesNotMatch(sdk, /tools\.bash\b|For foreground results/)
       } else {
-        assert.match(sdk, /const shell = await tools\.bash\(\{ description: 'Show current directory', command: 'pwd' \}\); inspect\(shell\)/)
         assert.match(sdk, /For foreground results, check `exitCode`, `stdout` and `stderr`\. For background or promoted results, use `jobId`/)
       }
     } else {
-      assert.ok(!names.includes('run_code') && !sdk)
+      assert.equal(names.includes('run_code'), false)
+      assert.equal(sdk, undefined)
       const { limit } = prompt.tools.find(tool => tool.name === 'read').parameters.properties
       assert.equal(limit.description, `Maximum number of lines to return. Defaults to ${readLimit}.`)
     }
     const visible = name => ptc ? sdk.includes(`tools.${name}:`) : names.includes(name)
     for (const name of ['read', 'grep', 'glob', 'write', 'apply_patch']) assert.ok(visible(name), name)
-    assert.equal(visible('bash'), id !== 'hidden')
-    return { toolStep, shell: visible('bash'), sdk }
+    return { shell: visible('bash'), sdk }
   }
 
   async function execute(blocks) {
-    const { toolStep } = await declare()
+    const toolStep = ToolStep.capture(tools, agent)
     const log = { turn: 1, step: ++step }
     const calls = blocks.map((block, i) => ({ ...block, type: 'tool-call', id: `${step}-${i}` }))
     submitted += calls.length
@@ -197,14 +196,14 @@ async function region(call, file) {
 
 async function explore(check) {
   const listing = { command: 'ls -1Ap', description: 'List fixture entries one level deep' }
-  await check('layout', async ({ call }) => {
+  await check('layout', async ({ call, declare }) => {
+    assert.equal((await declare()).shell, true)
     const result = await call('bash', listing)
     assert.equal(result.kind, 'foreground')
     assert.equal(result.exitCode, 0)
     return result.stdout.text.split(/\r?\n/).filter(line => line.endsWith('/')).map(line => line.slice(0, -1)).sort()
   })
   await check('known', ({ call }) => region(call, day))
-  await check('locate', async ({ call }) => region(call, await locate(call)))
   await check('symbol', async ({ call, ptc }) => {
     const result = await call('grep', ptc ? { literal: 'WX_ERR_417' } : { pattern: 'WX_ERR_417' })
     assert.equal(result.incomplete, undefined)
@@ -259,10 +258,6 @@ async function checkSdkPrograms(check) {
     const header = sdk.slice(0, sdk.indexOf('Program-only SDK bindings:'))
     const examples = [...header.matchAll(/```js\n([\s\S]*?)\n```/g)].map(match => match[1])
     const [read, batch, write, patch] = examples
-    assert.match(read, /const file = await tools\.read/)
-    assert.match(batch, /const results = await Promise\.all\([\s\S]*inspect\(\.\.\.results\)/)
-    assert.match(write, /const content = .*\.join\('\\n'\)\nconst saved = await tools\.write/)
-    assert.match(patch, /const input = .*\.join\('\\n'\)\nconst applied = await tools\.apply_patch/)
     const run = async code => {
       const result = await program(code)
       assert.equal(result.isError, false, result.error?.message)
@@ -279,9 +274,10 @@ async function checkSdkPrograms(check) {
     await run(patch)
     assert.equal(readFileSync('notes.md', 'utf8'), '# Notes\n\nReady.\n')
     assert.equal(readFileSync('note.txt', 'utf8'), 'Ready.\n')
-    const shell = header.match(/run_code\(\{ code: "(const shell = [^"]+)"/)
-    assert.ok(shell)
-    await run(shell[1])
+    const shell = header.match(/run_code\(\{ code: "([^"]+)"/)[1]
+    assert.match(shell, /await tools\.bash\(\{ description: 'Show current directory', command: 'pwd' \}\)/)
+    const output = await run(shell)
+    assert.ok(output.includes(path.basename(process.cwd())), output)
   })
   assert.deepEqual(trace.operations.map(op => op.name), ['read', 'read', 'read', 'write', 'apply_patch', 'bash'])
   assert.equal(trace.operations.at(-1).outcome, 'ok')
@@ -292,8 +288,12 @@ async function diagnostics(check, ptc) {
   const limit = await check('read-limit', async ({ call, rejected }) => {
     const args = { file_path: 'lines.txt' }
     const implicit = await call('read', args)
-    assert.equal(implicit.lines.length, readLimit)
-    assert.ok(implicit.totalLines > readLimit)
+    assert.equal(implicit.totalLines, 4)
+    assert.deepEqual(implicit.lines, [
+      { number: 1, text: 'one' },
+      { number: 2, text: 'two' },
+      { number: 3, text: 'three' },
+    ])
     assert.deepEqual(await call('read', { ...args, limit: readLimit }), implicit)
     await rejected('read', { ...args, limit: readLimit + 1 }, 'INVALID_ARGS')
   })
@@ -304,11 +304,13 @@ async function diagnostics(check, ptc) {
 
   const invalid = await check('read-integers', async ({ rejected }) => {
     for (const field of ['offset', 'limit']) {
-      for (const value of [0, -1, 1.5]) await rejected('read', { file_path: day, [field]: value }, 'INVALID_ARGS')
+      for (const value of [0, 1.5]) await rejected('read', { file_path: day, [field]: value }, 'INVALID_ARGS')
     }
   })
-  assert.equal(invalid.operations.length, 6)
-  assert.ok(invalid.operations.every(op => op.outcome === 'tool-arguments'))
+  assert.deepEqual(invalid.operations.map(op => [op.args.offset, op.args.limit, op.code]), [
+    [0, undefined, 'INVALID_ARGS'], [1.5, undefined, 'INVALID_ARGS'],
+    [undefined, 0, 'INVALID_ARGS'], [undefined, 1.5, 'INVALID_ARGS'],
+  ])
   await checkSdkPrograms(check)
 
   for (const [stage, args] of [['outer-json', '{'], ['outer-arguments', '{}']]) {

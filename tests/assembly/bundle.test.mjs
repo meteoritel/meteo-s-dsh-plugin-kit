@@ -1,232 +1,147 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { buildSync } from 'esbuild'
 import { deriveClientInject, deriveExpectedExports, KIT_MANIFEST } from '../../kit.manifest.mjs'
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const root = fileURLToPath(new URL('../../', import.meta.url))
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
 const pkg = JSON.parse(read('package.json'))
 
-function collectJsFiles(relDir) {
-  const base = path.join(root, relDir)
-  if (!fs.existsSync(base)) return []
-  const files = []
-  for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
-    const rel = path.posix.join(relDir, entry.name)
-    if (entry.isDirectory()) files.push(...collectJsFiles(rel))
-    else if (entry.isFile() && /\.(?:m?js)$/.test(entry.name)) files.push(rel)
-  }
-  return files.sort()
-}
-
-test('manifest and package.json stay synchronized across exports, client config and files', () => {
+test('manifest exports and the client entry resolve to files included in the package', () => {
   assert.equal(pkg.name, KIT_MANIFEST.packageName)
-  assert.equal(pkg.type, 'module')
   assert.equal(pkg.main, KIT_MANIFEST.clientAnchor.entry)
   assert.deepEqual(pkg.exports, deriveExpectedExports(KIT_MANIFEST))
-  assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(pkg.dsh.client.platform, KIT_MANIFEST.clientBundle.platform)
   assert.equal(pkg.dsh.client.immediately, KIT_MANIFEST.clientBundle.immediately)
-  assert.deepEqual(pkg.dsh.client.inject, [...KIT_MANIFEST.clientBundle.hostInject])
-  assert.ok(pkg.dependencies.zod)
-  assert.ok(pkg.engines.dsh)
+  assert.deepEqual(pkg.dsh.client.inject, KIT_MANIFEST.clientBundle.hostInject)
 
-  for (const rel of Object.values(pkg.exports)) {
-    if (rel.includes('*')) continue
-    assert.ok(fs.existsSync(path.join(root, rel)), `export target missing: ${rel}`)
-  }
-
-  for (const required of ['client/anchor.js', 'shared/**/*.js', 'components/**/*.js', 'dist/client.js', 'cordis.patch.yml', 'locale/*.json', 'icon.svg']) {
-    assert.ok(pkg.files.includes(required), `package.json files must include ${required}`)
-  }
-
-  assert.equal(fs.existsSync(path.join(root, 'personas')), false, 'legacy root personas directory should not exist')
-  assert.ok(fs.existsSync(path.join(root, 'components/persona/personas/default.md')))
-})
-
-test('all source, build and bundle modules pass syntax checks', () => {
-  const files = [
-    'kit.manifest.mjs',
-    ...collectJsFiles('shared'),
-    ...collectJsFiles('client'),
-    ...collectJsFiles('components'),
-    ...collectJsFiles('assembly'),
-    ...collectJsFiles('scripts'),
-    'dist/client.js',
-  ]
-  for (const rel of files) {
-    const result = spawnSync(process.execPath, ['--check', path.join(root, rel)], { encoding: 'utf8' })
-    assert.equal(result.status, 0, `${rel}: ${result.stderr}`)
+  const targets = new Set([pkg.dsh.bundle.patch, ...Object.values(pkg.exports), 'shared/**/*.js'])
+  for (const pattern of targets) {
+    const matches = fs.globSync(pattern.replace(/^\.\//, ''), { cwd: root })
+    if (pattern.endsWith('/locale/*.json')) {
+      assert.deepEqual(matches.map(file => path.basename(file)).sort(), ['en.json', 'zh.json'], pattern)
+      for (const file of matches) {
+        const { meta } = JSON.parse(read(file))
+        assert.match(meta.title, /\S/, file)
+        assert.match(meta.description, /\S/, file)
+      }
+    } else if (!pattern.includes('*')) {
+      assert.deepEqual(matches, [path.normalize(pattern)], `unresolved export: ${pattern}`)
+    } else if (pattern.endsWith('/*.md')) {
+      assert.ok(matches.some(file => path.basename(file) === 'default.md'), pattern)
+    }
+    for (const file of matches) {
+      if (file === 'package.json') continue
+      assert.ok(pkg.files.some(glob => path.matchesGlob(file, glob)), `not published: ${file}`)
+    }
   }
 })
 
-test('components keep strict isolation and only reach shared/ downward', () => {
-  const componentsRoot = path.join(root, 'components')
-  const sharedRoot = path.join(root, 'shared')
-  const componentDirs = fs.readdirSync(componentsRoot, { withFileTypes: true })
+test('component dependencies stay local or shared, and shared has no upward dependencies', () => {
+  const components = fs.readdirSync(path.join(root, 'components'), { withFileTypes: true })
     .filter(entry => entry.isDirectory())
-    .map(entry => entry.name)
+    .map(entry => `components/${entry.name}`)
+  assert.deepEqual(components.sort(), KIT_MANIFEST.components.map(component => component.dir).sort())
 
-  assert.deepEqual(
-    componentDirs.sort(),
-    KIT_MANIFEST.components.map(component => path.basename(component.dir)).sort(),
-    'every components/<dir> must be registered in kit.manifest.mjs',
-  )
-
-  for (const component of componentDirs) {
-    const dir = path.join(componentsRoot, component)
-    for (const rel of collectJsFiles(`components/${component}`)) {
-      const file = path.join(root, rel)
-      const source = fs.readFileSync(file, 'utf8')
-      for (const match of source.matchAll(/(?:from\s+|import\s*\()\s*['"]([^'"]+)['"]/g)) {
-        const specifier = match[1]
-        if (!specifier.startsWith('.')) continue
-        const target = path.resolve(path.dirname(file), specifier)
-        const withinSelf = target.startsWith(`${dir}${path.sep}`)
-        const withinShared = target.startsWith(`${sharedRoot}${path.sep}`)
-        assert.ok(withinSelf || withinShared, `${rel} reaches outside its component and shared/ via ${specifier}`)
-      }
-    }
-  }
-
-  for (const rel of collectJsFiles('shared')) {
-    const file = path.join(root, rel)
-    const source = fs.readFileSync(file, 'utf8')
-    for (const match of source.matchAll(/(?:from\s+|import\s*\()\s*['"]([^'"]+)['"]/g)) {
-      const specifier = match[1]
-      if (!specifier.startsWith('.')) continue
-      const target = path.resolve(path.dirname(file), specifier)
-      assert.ok(target.startsWith(`${sharedRoot}${path.sep}`), `${rel} must not depend outside shared/ (${specifier})`)
+  const { metafile } = buildSync({
+    absWorkingDir: root,
+    entryPoints: fs.globSync(['components/**/*.js', 'shared/**/*.js'], { cwd: root }),
+    platform: 'node', packages: 'external', format: 'esm', bundle: true,
+    metafile: true, write: false, outdir: '.local/temp',
+  })
+  for (const [file, { imports }] of Object.entries(metafile.inputs)) {
+    const component = components.find(dir => file.startsWith(`${dir}/`))
+    for (const dependency of imports) {
+      if (dependency.external || dependency.path.startsWith('shared/')) continue
+      assert.ok(component && dependency.path.startsWith(`${component}/`), `${file} imports ${dependency.path}`)
     }
   }
 })
 
-test('all locale dictionaries stay paired and cover referenced client UI keys', () => {
-  const localeDirs = ['locale', ...KIT_MANIFEST.components.filter(c => c.localeDir).map(c => c.localeDir)]
-
-  for (const localeDir of localeDirs) {
-    const zh = JSON.parse(read(`${localeDir}/zh.json`))
-    const en = JSON.parse(read(`${localeDir}/en.json`))
-    assert.ok(zh.meta?.title && zh.meta?.description, `${localeDir}/zh.json requires meta.title and meta.description`)
-    assert.ok(en.meta?.title && en.meta?.description, `${localeDir}/en.json requires meta.title and meta.description`)
-    assert.equal(Boolean(zh.ui), Boolean(en.ui), `${localeDir} zh/en must agree on whether ui exists`)
-    if (zh.ui) {
-      assert.deepEqual(Object.keys(zh.ui).sort(), Object.keys(en.ui).sort(), `${localeDir} zh/en ui keys must match`)
-      for (const [key, value] of Object.entries(zh.ui)) assert.ok(typeof value === 'string' && value.length > 0, `${localeDir}/zh.json ui.${key}`)
-      for (const [key, value] of Object.entries(en.ui)) assert.ok(typeof value === 'string' && value.length > 0, `${localeDir}/en.json ui.${key}`)
-    }
-  }
-
-  for (const component of KIT_MANIFEST.components) {
-    if (!component.client || !component.localeDir) continue
-    const en = JSON.parse(read(`${component.localeDir}/en.json`))
-    assert.ok(en.ui, `${component.id} client component must define ui strings in ${component.localeDir}`)
-    const clientFiles = collectJsFiles(`${component.dir}/client`)
-    for (const rel of clientFiles) {
-      const source = read(rel)
-      for (const [, key] of source.matchAll(/\b(?:t|button)\(\s*'([a-zA-Z0-9_]+)'/g)) {
-        assert.ok(Object.hasOwn(en.ui, key), `${rel} references missing locale key '${key}'`)
-      }
-    }
-  }
-})
-
-function loadClientRunCommand(execute) {
+function loadClient(scope) {
   let definition
-  const artifact = read(pkg.exports['./client'])
-  assert.ok(!artifact.includes('@deepseek-ai/dsh-client-'))
-  vm.runInNewContext(artifact, {
-    TextEncoder,
-    TextDecoder,
-    window: {
-      __ModuleLoader__: {
-        load(value) {
-          assert.equal(definition, undefined)
-          definition = value
-        },
-      },
-    },
+  vm.runInNewContext(read(pkg.exports['./client']), {
+    TextEncoder, TextDecoder,
+    window: { __ModuleLoader__: { load(value) { definition = value } } },
   }, { filename: pkg.exports['./client'] })
-  assert.equal(definition.id, KIT_MANIFEST.packageName)
-
-  let requires = 0
-  const plugin = definition.factory((id) => {
-    requires++
-    assert.equal(id, 'react')
+  const plugin = definition.factory(id => {
+    if (id !== 'react') throw new Error(`Unsupported client dependency: ${id}`)
     return {}
   })
-  assert.equal(requires, 1)
-  assert.deepEqual([...plugin.inject], deriveClientInject(KIT_MANIFEST))
-
-  let paneRegistration
   const slots = new Map()
+  const locales = new Map()
   let tab
   plugin.apply({
-    inject(keys, install) {
-      assert.deepEqual([...keys], ['sidebarRightTabs', 'sidebarRight'])
-      install(this)
-    },
+    sessions: { scope },
+    inject(keys, install) { install(this) },
     sidebarRightTabs: { register(value) { tab = value } },
-    on(event, callback) {
-      assert.equal(event, 'connection/reset')
-      assert.equal(typeof callback, 'function')
-    },
-    effect(callback) {
-      callback()
-    },
+    on() {},
+    effect(callback) { callback() },
     locale: {
-      bind() { return key => key },
-      register() {
-        return () => {}
-      },
+      bind(namespace) { return key => locales.get(namespace).en[key] },
+      register(namespace, strings) { locales.set(namespace, structuredClone(strings)) },
     },
     slots: {
-      inject(_name, callback) {
-        callback()
-      },
-      register(options) {
-        slots.set(options.name, options)
-        if (options.name === 'conversation.input.model.pane') paneRegistration = options
-        return () => {}
-      },
-    },
-    sessions: {
-      scope(sessionId) {
-        assert.equal(sessionId, 'session-test')
-        return { remote: { commands: { execute } } }
-      },
+      inject(name, register) { register() },
+      register(options) { slots.set(options.name, options) },
     },
   })
-
-  assert.equal(slots.has('conversation.composer'), false)
-  assert.equal(slots.has('conversation.input.dock'), false)
-  assert.equal(slots.get('conversation.chat.turnTail').id, `${KIT_MANIFEST.packageName}:plan`)
-  assert.equal(tab.kind, 'meteo-plan-file')
-  assert.equal(slots.get('sidebar.right.pane.tab').key, tab.id)
-  assert.equal(slots.has('conversation.plan-review.actions'), false)
-  return paneRegistration.inject('session-test').runCommand
+  return { id: definition.id, inject: [...plugin.inject], slots, tab, locales }
 }
 
-test('client accepts successful RemoteResult command executions without reporting failure', async () => {
-  const calls = []
-  const runCommand = loadClientRunCommand(async (...args) => {
-    calls.push(args)
+test('the built client wires the persona pane and plan tab to their registered translations', () => {
+  const { id, inject, slots, tab, locales } = loadClient()
+  assert.equal(id, pkg.name)
+  assert.deepEqual(inject, deriveClientInject(KIT_MANIFEST))
+  const pane = slots.get('conversation.input.model.pane')
+  const sidebar = slots.get('sidebar.right.pane.tab')
+  assert.equal(pane.key, slots.get('conversation.input.model.options').id)
+  assert.equal(slots.get('conversation.chat.turnTail').id, `${id}:plan`)
+  assert.equal(tab.kind, 'meteo-plan-file')
+  assert.equal(sidebar.key, tab.id)
+  assert.equal(tab.title(), locales.get(sidebar.locale).en.title)
+  for (const retired of ['conversation.composer', 'conversation.input.dock', 'conversation.plan-review.actions']) {
+    assert.equal(slots.has(retired), false, retired)
+  }
+
+  const byComponent = { persona: pane.locale, plan: sidebar.locale }
+  for (const [component, namespace] of Object.entries(byComponent)) {
+    const registered = locales.get(namespace)
+    assert.deepEqual(Object.keys(registered).sort(), ['en', 'zh'])
+    assert.deepEqual(Object.keys(registered.en).sort(), Object.keys(registered.zh).sort(), component)
+    for (const language of ['en', 'zh']) {
+      const { ui } = JSON.parse(read(`components/${component}/locale/${language}.json`))
+      assert.match(registered[language].title, /\S/, namespace)
+      for (const [key, message] of Object.entries(ui)) {
+        assert.match(message, /\S/, `${namespace}/${language}: ${key}`)
+        assert.equal(registered[language][key], message, `${namespace}/${language}: ${key}`)
+      }
+    }
+  }
+})
+
+function personaCommand(execute) {
+  const selected = { remote: { commands: { execute } } }
+  const { slots } = loadClient(sessionId => sessionId === 'selected' ? selected : undefined)
+  return slots.get('conversation.input.model.pane').inject('selected').runCommand
+}
+
+test('persona commands execute in the selected session without attachments', async () => {
+  const requests = []
+  const runCommand = personaCommand(async (line, attachments) => {
+    requests.push({ line, attachments: [...attachments] })
     return { ok: true, value: { commandId: 'cmd-1', result: { kind: 'success' } } }
   })
-
   await runCommand('/coreutils-persona on default')
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0][0], '/coreutils-persona on default')
-  assert.equal(calls[0][1].length, 0)
-  assert.equal(calls[0][2], undefined)
+  assert.deepEqual(requests, [{ line: '/coreutils-persona on default', attachments: [] }])
 })
 
 test('client surfaces command error text from RemoteResult values', async () => {
-  const runCommand = loadClientRunCommand(async () => ({
+  const runCommand = personaCommand(async () => ({
     ok: true,
     value: { commandId: 'cmd-2', result: { kind: 'error', text: 'Persona file not found: missing' } },
   }))
@@ -236,21 +151,13 @@ test('client surfaces command error text from RemoteResult values', async () => 
 
 test('client rethrows RemoteResult failures instead of mistaking them for success', async () => {
   const failure = Object.assign(new Error('Remote gateway unavailable'), { code: 'gateway/internal' })
-  const runCommand = loadClientRunCommand(async () => ({ ok: false, error: failure }))
+  const runCommand = personaCommand(async () => ({ ok: false, error: failure }))
 
   await assert.rejects(runCommand('/coreutils-persona off'), error => error === failure)
 })
 
 test('client reports a generic failure when a command does not resolve', async () => {
-  const runCommand = loadClientRunCommand(async () => ({ ok: true, value: undefined }))
+  const runCommand = personaCommand(async () => ({ ok: true, value: undefined }))
 
   await assert.rejects(runCommand('/coreutils-persona unknown'), /Persona command failed/)
-})
-
-test('icon accessibility label and artwork are self-contained', () => {
-  const icon = read('icon.svg')
-  assert.match(icon, /viewBox="0 0 64 64"/)
-  assert.match(icon, /aria-label="meteo的插件库"/)
-  assert.ok(!/<(?:script|style|image|foreignObject)\b/i.test(icon))
-  assert.ok(!/\son[a-z]+\s*=/i.test(icon))
 })

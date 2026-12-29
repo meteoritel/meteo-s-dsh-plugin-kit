@@ -1,190 +1,142 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createViewer } from '../../components/plan/client/viewer.js'
-import { anchorAt } from '../../components/plan/protocol.js'
+import { makeComment } from './comment.mjs'
+import { createElement, textOf } from './elements.mjs'
 
-const React = {
-  Fragment: Symbol('Fragment'),
-  createElement(type, props, ...children) {
-    return { type, props: { ...(props ?? {}), children: children.length === 1 ? children[0] : children } }
-  },
-  useMemo: fn => fn(),
-  useRef: value => ({ current: value }),
-  useState: value => [typeof value === 'function' ? value() : value, () => {}],
-  useEffect() {},
+function* elements(node) {
+  if (!node?.props) return
+  yield node
+  for (const child of node.props.children) yield* elements(child)
 }
 
-const reactNames = { className: 'class', htmlFor: 'for', tabIndex: 'tabindex', referrerPolicy: 'referrerpolicy', readOnly: 'readonly' }
-const voidTags = new Set(['input', 'img', 'hr', 'br'])
-
-function attribute(key, value) {
-  if (key === 'children' || key === 'key' || key === 'ref' || key.startsWith('on') || value === undefined || typeof value === 'function') return ''
-  key = reactNames[key] ?? key
-  if (key === 'style') return ' style="' + Object.entries(value).map(([name, v]) => name.replace(/[A-Z]/g, c => '-' + c.toLowerCase()) + ':' + v).join(';') + '"'
-  if (value === true) return ' ' + key
-  if (value === false || value === null) return ''
-  return ' ' + key + '="' + String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;') + '"'
-}
-
-function html(element) {
-  if (element === null || element === undefined || typeof element === 'boolean') return ''
-  if (Array.isArray(element)) return element.map(html).join('')
-  if (typeof element !== 'object') return String(element).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-  const { type, props } = element
-  const rest = { ...props }
-  const children = rest.children
-  delete rest.children
-  const attrs = Object.entries(rest).map(([key, value]) => attribute(key, value)).join('')
-  if (voidTags.has(type)) return '<' + type + attrs + '>'
-  if (typeof type === 'string') return '<' + type + attrs + '>' + html(children) + '</' + type + '>'
-  if (typeof type === 'function') return html(type({ ...rest, children }))
-  return html(children)
-}
-
-const Viewer = createViewer(React)
-const render = (source, comments = []) => html(Viewer({
-  source, comments, onChange() {}, onQuote: () => true, t: key => key, readOnly: false,
-}))
-
-function find(element, predicate) {
-  if (element === null || element === undefined || typeof element !== 'object') return null
-  if (Array.isArray(element)) {
-    for (const item of element) {
-      const found = find(item, predicate)
-      if (found) return found
-    }
-    return null
-  }
-  if (predicate(element)) return element
-  return find(element.props?.children, predicate)
-}
-
-function mountViewer(props) {
+function mount(source, options = {}) {
   const states = []
   let cursor = 0
-  const instance = {
-    ...React,
+  const Viewer = createViewer({
+    createElement,
+    useMemo: fn => fn(),
+    useRef: value => ({ current: value }),
+    useEffect() {},
     useState(initial) {
       const index = cursor++
-      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial
+      if (!(index in states)) states[index] = initial
       return [states[index], next => { states[index] = typeof next === 'function' ? next(states[index]) : next }]
     },
+  })
+  const props = { source, comments: [], t: key => key, ...options }
+  function draw() {
+    cursor = 0
+    return [...elements(Viewer(props))]
   }
-  const Component = createViewer(instance)
-  const draw = () => { cursor = 0; return Component(props) }
-  let tree = draw()
+  let nodes = draw()
+  const all = type => nodes.filter(node => node.type === type)
+  const button = name => all('button').find(node => (node.props['aria-label'] ?? textOf(node)) === name)
   return {
-    tree: () => tree,
-    html: () => html(tree),
-    click(predicate) {
-      const node = find(tree, predicate)
-      assert.ok(node, 'clickable element not found')
+    all, button,
+    text: () => textOf(nodes[0]),
+    click(node) {
+      assert.notEqual(node.props.disabled, true)
       node.props.onClick({ stopPropagation() {}, currentTarget: { closest: () => null } })
-      tree = draw()
+      nodes = draw()
     },
-    change(predicate, value) {
-      const node = find(tree, predicate)
-      assert.ok(node, 'editable element not found')
-      node.props.onChange({ target: { value } })
-      tree = draw()
+    enter(value) {
+      const [input] = all('textarea')
+      input.props.onChange({ target: { value } })
+      nodes = draw()
     },
   }
 }
 
-test('preview renders GitHub-flavored Markdown with semantic blocks and no source line styling', () => {
+test('preview preserves GFM content and source mode shows the original markup', () => {
   const source = [
-    '# Plan', '', '## Steps', '', '1. First', '', '   Paragraph with **bold**, ~~old~~, `code` and [link](https://example.org).', '',
+    '# Plan', '', '## Steps', '', '1. First', '', '   Paragraph with **bold**, ~~old~~ and `code`.', '',
     '- Item', '- [x] Done', '', '> Quote', '', '| Name | Value |', '| --- | ---: |', '| A | B |', '',
     '```js', 'const x = 1', '```', '', '---', '',
-    '![Logo](https://example.org/logo.png)', '', '[bad](javascript:alert(1))', '',
   ].join('\n')
-  const output = render(source)
-  assert.match(output, /class="mp-paper mp-markdown"/)
-  assert.doesNotMatch(output, /mp-source-line|data-line=/)
-  assert.match(output, /<h1><span>Plan<\/span><\/h1>/)
-  assert.match(output, /<h2><span>Steps<\/span><\/h2>/)
-  assert.match(output, /<ol><li><div class="mp-block" data-source-line="5"><p><span>First<\/span><\/p>/)
-  assert.match(output, /<ul><li>/)
-  assert.match(output, /<li class="mp-task-item"><input type="checkbox" checked disabled readonly>/)
-  assert.match(output, /<blockquote><div class="mp-block" data-source-line="12"><p><span>Quote<\/span><\/p>/)
-  assert.match(output, /<thead><tr><th><span>Name<\/span><\/th><th style="text-align:right"><span>Value<\/span><\/th><\/tr><\/thead>/)
-  assert.match(output, /<tbody><tr><td><span>A<\/span><\/td><td style="text-align:right"><span>B<\/span><\/td><\/tr><\/tbody>/)
-  assert.match(output, /<pre><code class="language-js"><span>const x = 1<\/span><\/code><\/pre>/)
-  assert.match(output, /<a href="https:\/\/example.org" target="_blank" rel="noopener noreferrer"><span>link<\/span><\/a>/)
-  assert.match(output, /<img class="mp-image" src="https:\/\/example.org\/logo.png" alt="Logo"/)
-  assert.doesNotMatch(output, /href="javascript:/)
-  assert.match(output, /<strong><span>bold<\/span><\/strong>/)
-  assert.match(output, /<del><span>old<\/span><\/del>/)
-  assert.match(output, /<hr>/)
+  const { all, click, button } = mount(source, { readOnly: true })
+  assert.deepEqual(all('h1').map(textOf), ['Plan'])
+  assert.deepEqual(all('h2').map(textOf), ['Steps'])
+  assert.match(textOf(all('ol')[0]), /First/)
+  assert.equal(textOf(all('ul')[0]), 'ItemDone')
+  assert.deepEqual(all('input').map(({ props }) => [props.type, props.checked, props.disabled]), [['checkbox', true, true]])
+  assert.deepEqual(all('blockquote').map(textOf), ['Quote'])
+  assert.deepEqual(all('th').map(textOf), ['Name', 'Value'])
+  assert.deepEqual(all('td').map(textOf), ['A', 'B'])
+  assert.deepEqual(all('code').map(textOf), ['code', 'const x = 1'])
+  assert.deepEqual(all('strong').map(textOf), ['bold'])
+  assert.deepEqual(all('del').map(textOf), ['old'])
+  assert.equal(all('hr').length, 1)
+
+  click(button('source'))
+  assert.equal(button('source').props['aria-pressed'], true)
+  assert.match(textOf(all('article')[0]), /\*\*bold\*\*, ~~old~~ and `code`/)
+  assert.equal(all('h1').length, 0)
 })
 
-test('commented ranges stay marked inside rendered inline text', () => {
-  const source = '# Title\n\nHello world\n'
-  const start = source.indexOf('world')
-  const anchor = anchorAt(source, start, start + 5)
-  const output = render(source, [{ id: 'c1', status: 'open', ...anchor, body: 'Keep this word' }])
-  assert.match(output, /<mark title="Keep this word" class="mp-comment-mark">world<\/mark>/)
-  assert.doesNotMatch(output, /mp-comment-float|mp-inline-comments/)
+test('only safe links and remote images are actionable; blocked targets retain their labels', () => {
+  const { all } = mount([
+    '[link](https://example.org) ![Logo](https://example.org/logo.png)',
+    '[bad](javascript:alert(1)) ![local](file:///secret.png)',
+  ].join('\n'))
+  assert.deepEqual(all('a').map(node => [textOf(node), node.props.href, node.props.rel]), [
+    ['link', 'https://example.org', 'noopener noreferrer'],
+  ])
+  assert.deepEqual(all('img').map(({ props }) => [props.src, props.alt, props.referrerPolicy]), [
+    ['https://example.org/logo.png', 'Logo', 'no-referrer'],
+  ])
+  assert.match(textOf(all('article')[0]), /bad local/)
 })
 
-test('clicking a highlight opens one floating comment bubble that closes without leaving boxes', () => {
-  const source = '# Title\n\nHello world\n'
-  const start = source.indexOf('world')
-  const anchor = anchorAt(source, start, start + 5)
-  const view = mountViewer({
-    source, comments: [{ id: 'c1', status: 'open', ...anchor, body: 'Keep this word' }],
-    onChange() {}, onQuote: () => true, t: key => key, readOnly: false,
-  })
-  assert.doesNotMatch(view.html(), /mp-comment-float|mp-comment-bubble|mp-inline-comments/)
-  const mark = find(view.tree(), element => element.type === 'mark')
-  assert.equal(mark.props.className, 'mp-comment-mark')
-  view.click(element => element.type === 'mark')
-  const opened = view.html()
-  assert.match(opened, /class="mp-comment-float"/)
-  assert.match(opened, /class="mp-comment mp-comment-bubble"/)
-  assert.match(opened, /<textarea[^>]*value="Keep this word"/)
-  assert.doesNotMatch(opened, /mp-inline-comments/)
-  view.click(element => element.type === 'button' && element.props['aria-label'] === 'closeBubble')
-  assert.doesNotMatch(view.html(), /mp-comment-float|mp-comment-bubble/)
+test('GitHub alerts identify their kind without leaking the marker', () => {
+  const { all } = mount('# Title\n\n> [!NOTE]\n> Keep **this**\n', { readOnly: true })
+  const [article] = all('article')
+  const note = [...elements(article)].find(node => node.props.role === 'note')
+  assert.match(textOf(note), /^NOTE\s*Keep this$/)
+  assert.doesNotMatch(textOf(article), /\[!NOTE\]/)
 })
 
-test('the comments panel opens and closes from its toggle', () => {
-  const source = 'Hello world\n'
-  const start = source.indexOf('world')
-  const anchor = anchorAt(source, start, start + 5)
-  const view = mountViewer({
-    source, comments: [{ id: 'c1', status: 'open', ...anchor, body: 'Keep this word' }],
-    onChange() {}, onQuote: () => true, t: key => key, readOnly: false,
-  })
-  assert.doesNotMatch(view.html(), /mp-comments-list/)
-  const toggle = element => element.type === 'button' && element.props.className === 'mp-comments-toggle'
-  view.click(toggle)
-  assert.match(view.html(), /class="mp-comments-list"/)
-  assert.match(view.html(), /<article class="mp-comment">/)
-  view.click(toggle)
-  assert.doesNotMatch(view.html(), /mp-comments-list/)
+const source = 'Hello world\n'
+const comment = makeComment(source, 'world', 'Keep this word')
+
+test('clicking the marked quote opens its comment for editing and closing hides it', () => {
+  let saved
+  const { all, click, button, enter } = mount(source, { comments: [comment], onChange: items => { saved = items } })
+  assert.deepEqual(all('mark').map(node => [textOf(node), node.props.title]), [['world', 'Keep this word']])
+  assert.deepEqual(all('textarea'), [])
+  click(all('mark')[0])
+  assert.deepEqual(all('textarea').map(node => node.props.value), ['Keep this word'])
+  enter('Update this word')
+  assert.deepEqual(saved, [{ ...comment, body: 'Update this word' }])
+  click(button('closeBubble'))
+  assert.deepEqual(all('textarea'), [])
 })
 
-test('GitHub alerts render as labeled callouts without leaking the marker', () => {
-  const output = render('# Title\n\n> [!NOTE]\n> Keep **this**\n')
-  assert.match(output, /class="mp-alert mp-alert-note"/)
-  assert.match(output, /class="mp-alert-label">NOTE<\/div>/)
-  assert.match(output, /<strong><span>this<\/span><\/strong>/)
-  assert.doesNotMatch(output, /\[!NOTE\]/)
+test('the comments panel exposes saved feedback but no editing controls in read-only mode', () => {
+  const { all, click, button, text } = mount(source, { comments: [comment], readOnly: true })
+  const toggle = () => button('1 commentOne')
+  assert.equal(toggle().props['aria-expanded'], false)
+  click(toggle())
+  assert.equal(toggle().props['aria-expanded'], true)
+  assert.match(text(), /Keep this word/)
+  assert.deepEqual(all('textarea'), [])
+  assert.equal(button('remove'), undefined)
+  assert.equal(button('commentBlock'), undefined)
+  click(toggle())
+  assert.equal(toggle().props['aria-expanded'], false)
+  assert.doesNotMatch(text(), /Keep this word/)
 })
 
-test('the block comment button opens a composer and submits the trimmed body as a new comment', () => {
-  let saved = []
-  const view = mountViewer({
-    source: 'Hello world\n', comments: [],
-    onChange: comments => { saved = comments }, onQuote: () => true, t: key => key, readOnly: false,
-  })
-  view.click(element => element.props?.className === 'mp-block-comment')
-  assert.match(view.html(), /class="mp-comment-composer"/)
-  view.change(element => element.type === 'textarea' && element.props['aria-label'] === 'comment', '  Looks good  ')
-  view.click(element => element.type === 'button' && String(element.props.className).includes('mp-composer-submit'))
-  assert.equal(saved.length, 1)
-  assert.equal(saved[0].body, 'Looks good')
-  assert.equal(saved[0].quote, 'Hello world')
-  assert.doesNotMatch(view.html(), /mp-comment-composer/)
+test('block comments reject whitespace and submit a trimmed note anchored to the selected block', () => {
+  let saved
+  const { all, click, button, enter } = mount(source, { onChange: items => { saved = items } })
+  click(button('commentBlock'))
+  enter('   ')
+  assert.equal(button('comment').props.disabled, true)
+  enter('  Looks good  ')
+  click(button('comment'))
+  assert.deepEqual(saved.map(({ body, quote, status, range }) => [body, quote, status, range.start, range.end]), [
+    ['Looks good', 'Hello world', 'open', 0, 11],
+  ])
+  assert.deepEqual(all('textarea'), [])
 })

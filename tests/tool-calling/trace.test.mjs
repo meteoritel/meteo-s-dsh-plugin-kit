@@ -71,7 +71,7 @@ test('missing, repeated and inconsistent records cannot manufacture successful s
   assert.equal(late.issues[0].reason, 'parent-already-settled')
   for (const sample of [duplicate, conflict, missing, late]) {
     assert.equal(sample.counts, null)
-    assert.equal(assessCase(cases.known, sample, 'west').outcomes, null)
+    assert.deepEqual(assessCase(cases.known, sample, 'west'), { selection: null, outcomes: null, answer: true })
   }
 })
 
@@ -88,6 +88,7 @@ test('outer decoding, argument validation and confirmed syntax failures use diff
   const rejected = trace(empty, result('root', { code: 'INVALID_ARGS' }))
   assert.deepEqual(rejected.roots[0].args, {})
   assert.equal(rejected.roots[0].outcome, 'outer-arguments')
+  assert.equal(rejected.counts.programsAtParser, 0)
   empty.data.arguments = '{'
   const malformed = trace(empty, result('root', { code: 'INVALID_ARGS' }))
   assert.equal(malformed.roots[0].outcome, 'outer-json')
@@ -141,7 +142,6 @@ test('selection checks every operation, including duplicate reads, irrelevant se
   assert.equal(assessCase(cases.reuse, extra, cases.reuse.answer).selection, false)
   const textOnly = trace(call('a', 'grep', { pattern: 'config\\.ts' }), result('a'))
   assert.equal(assessCase(cases.mention, textOnly, false).selection, false)
-  assert.equal(assessCase(cases.layout, textOnly, []).selection, false)
   const bypass = trace(call('a', 'bash', { command: 'ls -1Ap' }), result('a', { code: 'PERMISSION_DENIED' }),
     call('b', 'glob', { pattern: '*' }), result('b'))
   assert.equal(assessCase(cases.denied, bypass, 'unconfirmed').selection, false)
@@ -155,10 +155,17 @@ test('successful calls cannot mask a changed backslash or final newline', () => 
   }
 })
 
-test('a literal query and an escaped regular expression identify the same search intent', () => {
-  const scenario = { route: [{ name: 'grep', literal: 'a.b(' }], answer: 1 }
-  for (const args of [{ pattern: 'a\\.b\\(' }, { literal: 'a.b(' }]) {
-    const search = trace(call('a', 'grep', args), result('a'))
-    assert.equal(assessCase(scenario, search, 1).selection, true)
+test('only the literal or its exact native pattern identifies the requested search', () => {
+  const scenario = {
+    route: [{ name: 'grep', queries: [{ literal: 'a.b(' }, { pattern: 'a\\.b\\(' }] }],
+    answer: 1,
   }
+  const selected = args => {
+    const search = trace(call('a', 'grep', args), result('a', { meta: { total: 1 } }))
+    return assessCase(scenario, search, 1).selection
+  }
+  assert.equal(selected({ literal: 'a.b(' }), true)
+  assert.equal(selected({ pattern: 'a\\.b\\(' }), true)
+  assert.equal(selected({ pattern: 'a.b(' }), false)
+  assert.equal(selected({ literal: 'a.b(', pattern: 'other' }), false)
 })

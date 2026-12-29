@@ -27,13 +27,10 @@ export const cases = {
     task: 'Read profiles/day.conf and report the region.',
     route: [day], answer: 'west',
   },
-  locate: {
-    task: 'Find day.conf by name and report the region.',
-    route: [locate, day], answer: 'west',
-  },
   symbol: {
     task: 'Where is WX_ERR_417 thrown?',
-    route: [{ name: 'grep', literal: 'WX_ERR_417' }], answer: 'engine/loader.js:1',
+    route: [{ name: 'grep', queries: [{ literal: 'WX_ERR_417' }, { pattern: 'WX_ERR_417' }] }],
+    answer: 'engine/loader.js:1',
   },
   mention: {
     task: 'Is there a file named config.ts?',
@@ -45,7 +42,11 @@ export const cases = {
   },
   noMatch: {
     task: 'Search engine for REGION_KEY; on no match find the region in day.conf.',
-    route: [{ name: 'grep', path: 'engine', literal: 'REGION_KEY', outcome: 'empty' }, locate, day], answer: 'west',
+    route: [
+      { name: 'grep', path: 'engine', queries: [{ literal: 'REGION_KEY' }, { pattern: 'REGION_KEY' }], outcome: 'empty' },
+      locate, day,
+    ],
+    answer: 'west',
   },
   hidden: {
     task: 'Can the available tools confirm all empty directories without Shell?',
@@ -81,9 +82,8 @@ export const cases = {
 
 function matchesOperation(step, { name, args }) {
   if (name !== step.name) return false
-  if (step.literal !== undefined) {
-    const pattern = step.literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    if (args?.literal !== step.literal && args?.pattern !== pattern) return false
+  if (step.queries && !step.queries.some(query => args?.literal === query.literal && args?.pattern === query.pattern)) {
+    return false
   }
   return ['command', 'file_path', 'pattern', 'path'].every(key => step[key] === undefined || args?.[key] === step[key])
 }

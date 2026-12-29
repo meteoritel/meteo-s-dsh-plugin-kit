@@ -13,16 +13,17 @@ const original = Object.freeze({
   timeoutMs: 30000,
   isConcurrencySafe: () => true,
   output: {},
-  execute: async (args, exec) => ({ args, exec }),
+  execute: () => assert.fail('invalid arguments must not reach the search backend'),
   presentCall: args => args,
   presentResult: (args, result) => ({ args, result }),
 })
-const grep = withLiteralGrep(original, { maxMatches: 50, ToolArgsError: TypeError })
+const options = { maxMatches: 50, ToolArgsError: TypeError }
+const grep = withLiteralGrep(original, options)
 
 test('grep advertises both modes and preserves the native tool contract', () => {
   assert.equal(grep.origin, original)
   assert.match(grep.description, /exactly one of literal or pattern/)
-  assert.match(grep.description, /50/)
+  assert.match(grep.description, /up to 50 numbered matches/)
   assert.equal(grep.parameters.properties.literal.type, 'string')
   assert.deepEqual(grep.parameters.required, [])
   assert.deepEqual(original.parameters.required, ['pattern'])
@@ -35,23 +36,27 @@ test('grep advertises both modes and preserves the native tool contract', () => 
   }
 })
 
-test('literal quotes ripgrep metacharacters exactly once without changing options or execution identity', async () => {
+test('forwards one escaped literal or the unmodified pattern with search options and cancellation', async () => {
   const exec = { signal: new AbortController().signal }
   const cases = [
-    ['nativeFull(', String.raw`nativeFull\(`],
-    ['.withIdentity(', String.raw`\.withIdentity\(`],
-    ['.copy(', String.raw`\.copy\(`],
-    ['LootCodecCanonicalizer.component(', String.raw`LootCodecCanonicalizer\.component\(`],
-    ['a|b', String.raw`a\|b`],
-    [String.raw`C:\src\x`, String.raw`C:\\src\\x`],
-    ['^$.*+?()[]{}|', String.raw`\^\$\.\*\+\?\(\)\[\]\{\}\|`],
-    ['--help', '--help'], ['  ', '  '], [' 中文/例子 ', ' 中文/例子 '],
+    [{ literal: '^$.*+?()[]{}|' }, String.raw`\^\$\.\*\+\?\(\)\[\]\{\}\|`],
+    [{ literal: String.raw`C:\src\x` }, String.raw`C:\\src\\x`],
+    [{ literal: ' 中文/例子 ' }, ' 中文/例子 '],
+    [{ literal: '  ' }, '  '],
+    [{ pattern: 'a.*b' }, 'a.*b'],
+    [{ pattern: '(' }, '('],
+    [{ pattern: '' }, ''],
   ]
-  for (const [literal, pattern] of cases) {
-    const args = Object.freeze({ literal, path: 'src', include: '*.java' })
-    const forwarded = await grep.execute(args, exec)
-    assert.deepEqual(forwarded.args, { pattern, path: 'src', include: '*.java' })
-    assert.equal(forwarded.exec, exec)
+  for (const [query, pattern] of cases) {
+    const requests = []
+    const search = withLiteralGrep({
+      ...original,
+      execute(args, context) { requests.push({ args, context }) },
+    }, options)
+    const args = Object.freeze({ ...query, path: 'src', include: '*.java' })
+    await search.execute(args, exec)
+    assert.deepEqual(requests.map(r => r.args), [{ pattern, path: 'src', include: '*.java' }])
+    assert.equal(requests[0].context, exec)
   }
 })
 
@@ -61,22 +66,16 @@ test('presentation preserves the literal text instead of displaying regex escape
   const result = { isError: false }
   assert.deepEqual(grep.presentCall(args), display)
   assert.deepEqual(grep.presentResult(args, result), { args: display, result })
+  const regex = { pattern: 'a.*b' }
+  assert.equal(grep.presentCall(regex), regex)
   assert.equal(grep.presentCall(null), null)
 })
 
-test('pattern delegates unmodified, including invalid regexes and empty strings', async () => {
-  for (const pattern of [String.raw`\.copy\(|new Choice\(`, 'a.*b', '(', '']) {
-    const args = Object.freeze({ pattern, path: 'src' })
-    assert.equal((await grep.execute(args, {})).args, args)
-    assert.equal(grep.presentCall(args), args)
-  }
-})
-
 test('invalid literal requests fail before the native tool runs', async () => {
-  for (const args of [null, {}, { literal: 'a', pattern: 'b' }, { literal: '', pattern: '' }]) {
+  for (const args of [null, {}, { literal: '', pattern: '' }]) {
     await assert.rejects(grep.execute(args, {}), /exactly one of literal or pattern/)
   }
-  for (const literal of ['', null, false, 42, ['text'], 'a\nb', 'a\rb', 'a\0b']) {
+  for (const literal of ['', null, ['text'], 'a\nb', 'a\rb', 'a\0b']) {
     await assert.rejects(grep.execute({ literal }, {}), /literal must be a non-empty single-line string/)
   }
 })

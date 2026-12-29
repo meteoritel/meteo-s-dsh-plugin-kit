@@ -42,274 +42,212 @@ const insert = (message, { target = 'next-step', start = 0, inserted = [message]
   data: { target, start, inserted, ...(removedCount === undefined ? {} : { removedCount }), ...(outcome === undefined ? {} : { outcome }) },
 })
 const admit = message => ({ type: 'user/message', data: message })
-const write = (id = 'w', revision = rev(1)) => [writeCall(id), toolResult(id, receipt('plan_file_write', revision))]
-const edit = (id = 'e', revision = rev(2)) => [editCall(id), toolResult(id, receipt('plan_file_edit', revision))]
-const submit = (id = 's', revision = rev(2)) => [submitCall(id), toolResult(id, receipt('plan_file_submit', revision))]
 
-function replay(events, { roundTrip = true } = {}) {
+const written = [mode(true), writeCall('w'), toolResult('w', receipt('plan_file_write', rev(1)))]
+const edited = [...written, editCall('e'), toolResult('e', receipt('plan_file_edit', rev(2)))]
+const submitted = [...edited, submitCall('s'), toolResult('s', receipt('plan_file_submit', rev(2)))]
+const pending = [...submitted, turnEnd(), mode(false)]
+
+function replay(events) {
+  const initial = projection.init({ id: sessionId, agentPreset: 'standard' })
+  return events.reduce((state, event, index) => projection.apply(state, { ...event, seq: index + 1 }), initial)
+}
+
+test('persisted review state survives every restart without exposing private feedback on the wire', () => {
+  const approval = packet('approve', { instruction: 'Private note' })
+  const notice = decisionMessage('m', approval)
+  const events = [...pending, insert(notice), admit(notice)]
   let state = projection.init({ id: sessionId, agentPreset: 'standard' })
   for (const [index, event] of events.entries()) {
-    state = projection.apply(state, { ...event, seq: index + 1 })
-    if (roundTrip) {
-      const parsed = projection.stateSchema.parse(JSON.parse(JSON.stringify(state)))
-      projection.wire.viewSchema.parse(projection.wire.view(parsed))
-      state = parsed
-    }
+    const next = projection.apply(state, { ...event, seq: index + 1 })
+    state = projection.stateSchema.parse(JSON.parse(JSON.stringify(next)))
+    assert.deepEqual(state, next)
+    const view = projection.wire.view(state)
+    assert.deepEqual(projection.wire.viewSchema.parse(view), view)
+    assert.doesNotMatch(JSON.stringify(view), /Private note|history|queuedAt|comments|instruction|owner/)
   }
-  const view = projection.wire.viewSchema.parse(projection.wire.view(state))
-  assert.doesNotMatch(JSON.stringify(view), /entered|directive|history|queueAt|queuedAt|comments|instruction/)
-  return { state, view }
-}
-
-function pendingEvents(revision = rev(2)) {
-  return [mode(true), ...write('w', rev(1)), ...edit('e', revision), ...submit('s', revision), turnEnd(), mode(false)]
-}
-
-function pending(events = [], revision = rev(2)) {
-  return replay([...pendingEvents(revision), ...events])
-}
-
-test('state and wire round-trip through JSON at every prefix without leaking internals', () => {
-  const events = [
-    mode(true), ...write('w', rev(1)), ...edit('e', rev(2)), ...submit('s', rev(2)),
-    turnEnd(), mode(false), insert(decisionMessage('m', packet('approve'))),
-  ]
-  let state = projection.init({ id: sessionId, agentPreset: 'standard' })
-  assert.equal(projection.wire.summary, false)
-  for (const [index, event] of events.entries()) {
-    state = projection.apply(state, { ...event, seq: index + 1 })
-    const parsed = projection.stateSchema.parse(JSON.parse(JSON.stringify(state)))
-    assert.deepEqual(parsed, state)
-    const wire = projection.wire.viewSchema.parse(projection.wire.view(parsed))
-    assert.deepEqual(Object.keys(wire).sort(), ['exitReady', 'phase', 'planId', 'previous', 'queued', 'revision', 'submitted', 'title', 'turn'])
-  }
-  assert.equal(state.view.queued, state.queue.requestId)
+  assert.deepEqual(state.history, [approval])
+  assert.deepEqual(projection.wire.view(state), {
+    phase: 'approved_executing', planId, title: 'Plan', revision: rev(2), queued: null,
+    submitted: false, exitReady: false, turn: 1, previous: {},
+  })
 })
 
-test('old exit_plan_mode logs and unrelated events never publish a plan card', () => {
-  const state = projection.init({ id: sessionId, agentPreset: 'standard' })
-  const old = [
+test('legacy exit_plan_mode logs and calls outside planning cannot publish a plan', () => {
+  const state = replay([
     mode(true),
     { type: 'tool/call', data: { name: 'exit_plan_mode', arguments: JSON.stringify({ plan: '# Old' }), turn: 1, callId: 'old' } },
     { type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'old' }, toolCallId: 'old',
       content: [{ type: 'text', text: '{"approved":true}' }], isError: false } } },
-    turnEnd(), mode(false),
-  ]
-  let next = state
-  for (const event of old) {
-    next = projection.apply(next, event)
-    assert.equal(next.view.planId, null)
-    assert.ok(next.view.phase === 'withdrawn' || next.view.phase === 'drafting')
-  }
-  assert.equal(next.view.phase, 'withdrawn')
-  assert.equal(projection.apply(state, { type: 'step/start' }), state)
-  assert.equal(projection.apply(state, { type: 'tool/call', data: { name: 'plan_file_write', callId: 'x' } }), state)
+    turnEnd(), mode(false), writeCall('x'), toolResult('x', receipt('plan_file_write', rev(1))),
+  ])
+  assert.equal(state.view.planId, null)
+  assert.equal(state.view.phase, 'withdrawn')
+  assert.equal(state.view.turn, null)
 })
 
-test('write, edit and submit advance only on successful matching results and exit on an idle completed turn', () => {
-  let result = replay([mode(true)])
-  assert.equal(result.view.phase, 'drafting')
-  assert.equal(result.view.planId, null)
-  let state = projection.apply(result.state, { ...writeCall('bad'), seq: 1 })
-  state = projection.apply(state, { ...toolResult('bad', undefined, { error: true }), seq: 2 })
-  assert.equal(state.view.planId, null)
-  assert.equal(state.calls.length, 0)
-
-  result = replay([mode(true), ...write('w', rev(1))])
-  assert.equal(result.view.planId, planId)
-  assert.equal(result.view.revision, rev(1))
-  assert.equal(result.view.title, 'Plan')
-  result = replay([mode(true), ...write('w', rev(1)), ...edit('e', rev(2))])
-  assert.equal(result.view.revision, rev(2))
-  result = replay([mode(true), ...write('w', rev(1)), ...edit('e', rev(2)), ...submit('s', rev(2))])
-  assert.equal(result.view.submitted, true)
-  assert.equal(result.view.exitReady, false)
-  assert.equal(result.view.phase, 'drafting')
-  result = replay([mode(true), ...write('w', rev(1)), ...edit('e', rev(2)), ...submit('s', rev(2)), turnEnd()])
-  assert.equal(result.view.exitReady, true)
-  result = pending()
-  assert.equal(result.view.phase, 'pending_approval')
-  assert.equal(result.view.submitted, false)
-  assert.equal(result.view.exitReady, false)
-  assert.equal(result.view.planId, planId)
-  assert.equal(result.view.revision, rev(2))
-  assert.equal(result.view.turn, 1)
+test('write and edit update the draft; submission needs both turn completion and mode exit', () => {
+  const failed = replay([mode(true), writeCall('bad'), toolResult('bad', undefined, { error: true })])
+  assert.equal(failed.view.phase, 'drafting')
+  assert.equal(failed.view.planId, null)
+  const draft = replay(written).view
+  assert.equal(draft.planId, planId)
+  assert.equal(draft.revision, rev(1))
+  assert.equal(draft.title, 'Plan')
+  assert.equal(replay(edited).view.revision, rev(2))
+  const sealed = replay(submitted).view
+  assert.equal(sealed.submitted, true)
+  assert.equal(sealed.exitReady, false)
+  assert.equal(sealed.phase, 'drafting')
+  assert.equal(replay([...submitted, turnEnd()]).view.exitReady, true)
+  assert.deepEqual(replay(pending).view, {
+    phase: 'pending_approval', planId, revision: rev(2), title: 'Plan', turn: 1, previous: {},
+    queued: null, submitted: false, exitReady: false,
+  })
 })
 
 test('failed, mismatched or aborted submissions never become ready for approval', () => {
-  const base = [mode(true), ...write('w', rev(1)), ...edit('e', rev(2))]
-  for (const events of [
-    [...base, submitCall('s'), toolResult('s', undefined, { error: true, meta: false }), turnEnd(), mode(false)],
-    [...base, submitCall('s'), toolResult('s', receipt('plan_file_write', rev(2))), turnEnd(), mode(false)],
-    [...base, submitCall('s'), toolResult('s', receipt('plan_file_submit', rev(2), { planId: crypto.randomUUID() })), turnEnd(), mode(false)],
-    [...base, submitCall('s'), turnEnd('aborted'), mode(false)],
+  for (const result of [
+    toolResult('s', undefined, { error: true }),
+    toolResult('s', receipt('plan_file_submit', rev(2)), { meta: false }),
+    toolResult('s', receipt('plan_file_write', rev(2))),
+    toolResult('s', receipt('plan_file_submit', rev(2), { planId: crypto.randomUUID() })),
   ]) {
-    const { view } = replay(events)
-    assert.notEqual(view.phase, 'pending_approval')
-    assert.equal(view.exitReady, false)
-    assert.ok(view.phase === 'withdrawn' || view.phase === 'drafting')
+    const { view } = replay([...edited, submitCall('s'), result, turnEnd(), mode(false)])
+    assert.equal(view.phase, 'withdrawn')
+    assert.equal(view.turn, null)
   }
-  const missing = replay([mode(true), ...write('w', rev(1)), submitCall('s'), toolResult('s', receipt('plan_file_submit', rev(2)), { meta: false })])
-  assert.equal(missing.view.submitted, false)
+  const aborted = replay([...submitted, turnEnd('aborted'), mode(false)])
+  assert.equal(aborted.view.phase, 'withdrawn')
+  assert.equal(aborted.view.turn, null)
 })
 
-test('PTC submits follow the outer program and retain only the joined successful result', () => {
+test('PTC submission requires a matching nested result and successful outer completion', () => {
   const base = [mode(true), nestedStart('plan_file_write', 'w'),
-    nestedResult('plan_file_write', receipt('plan_file_write', rev(1)), { subCallId: 'w' })]
-  const submitted = [...base, nestedStart('plan_file_submit'), nestedResult('plan_file_submit', receipt('plan_file_submit', rev(2)))]
-  let result = replay(submitted)
-  assert.equal(result.view.submitted, true)
-  assert.equal(result.state.outer, 'root')
-
-  result = replay([...submitted, outerResult(true), turnEnd(), mode(false)])
-  assert.equal(result.state.outer, null)
-  assert.equal(result.view.submitted, false)
-  assert.equal(result.view.exitReady, false)
-  assert.equal(result.view.phase, 'withdrawn')
-
-  result = replay([...submitted, outerResult(false), turnEnd(), mode(false)])
-  assert.equal(result.view.phase, 'pending_approval')
-  assert.equal(result.view.exitReady, false)
-
-  const wrongRoot = [...base, nestedStart('plan_file_submit'),
-    nestedResult('plan_file_submit', receipt('plan_file_submit', rev(2)), { rootCallId: 'other' }), outerResult(false), turnEnd()]
-  assert.equal(replay(wrongRoot).view.submitted, false)
-  const wrongName = [...base, nestedStart('plan_file_submit'),
-    nestedResult('plan_file_write', receipt('plan_file_submit', rev(2))), outerResult(false), turnEnd()]
-  assert.equal(replay(wrongName).view.submitted, false)
+    nestedResult('plan_file_write', receipt('plan_file_write', rev(1)), { subCallId: 'w' }),
+    nestedStart('plan_file_submit')]
+  const result = receipt('plan_file_submit', rev(2))
+  const nested = nestedResult('plan_file_submit', result)
+  for (const outcome of [
+    [nested, outerResult(true)],
+    [nested],
+    [nestedResult('plan_file_submit', result, { rootCallId: 'other' }), outerResult()],
+    [nestedResult('plan_file_write', result), outerResult()],
+  ]) {
+    const { view } = replay([...base, ...outcome, turnEnd(), mode(false)])
+    assert.equal(view.phase, 'withdrawn')
+    assert.equal(view.turn, null)
+  }
+  const { view } = replay([...base, nested, outerResult(), turnEnd(), mode(false)])
+  assert.equal(view.phase, 'pending_approval')
+  assert.equal(view.revision, rev(2))
 })
 
-test('explicit revise is queued only in active plan mode and moves to revision_requested on admission', () => {
-  const revise = decisionMessage('revise-1', packet('revise', { revision: rev(2) }))
-  let { state, view } = pending([mode(true), insert(revise)])
-  const requestId = state.queue.requestId
-  assert.equal(view.queued, requestId)
-  assert.equal(view.phase, 'drafting')
-  // A claim removes the message from the inbox without canceling it.
-  state = projection.apply(state, { ...insert(revise, { removedCount: 1 }), seq: 30 })
-  assert.equal(state.queue.requestId, requestId)
-  state = projection.apply(state, { ...admit(revise), seq: 31 })
-  assert.equal(state.queue, null)
-  assert.equal(state.queuedAt, null)
-  assert.equal(state.view.queued, null)
-  assert.equal(state.view.phase, 'revision_requested')
-  assert.equal(state.view.revision, rev(2))
-  assert.equal(state.history.length, 1)
-  assert.equal(projection.apply(state, { ...admit(revise), seq: 32 }).history.length, 1)
+test('revision requests require active planning and are admitted only once', () => {
+  const decision = packet('revise')
+  const revise = decisionMessage('revise-1', decision)
+  assert.equal(replay([...pending, insert(revise)]).view.queued, null)
+  const queued = [...pending, mode(true), insert(revise)]
+  assert.equal(replay(queued).view.queued, decision.requestId)
+  const accepted = replay([...queued, admit(revise), admit(revise)])
+  assert.equal(accepted.view.queued, null)
+  assert.equal(accepted.view.phase, 'revision_requested')
+  assert.equal(accepted.view.revision, rev(2))
+  assert.deepEqual(accepted.history, [decision])
 })
 
-test('ordinary messages shift queue positions, while cancellation and unadmitted claims clear them', () => {
-  const revise = decisionMessage('revise-2', packet('revise', { revision: rev(2) }))
+test('removing an earlier message shifts the position of the cancelable decision', () => {
+  const decision = packet('revise')
+  const revise = decisionMessage('revise-2', decision)
   const other = { id: 'other', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'keep' }] }
-  let { state } = pending([mode(true), insert(other), insert(revise, { start: 1 })])
-  const requestId = state.queue.requestId
-  assert.deepEqual(state.queuedAt, { target: 'next-step', index: 1 })
-  assert.equal(state.view.queued, requestId)
-
-  state = projection.apply(state, { ...insert(other, { start: 0, inserted: [], removedCount: 1, outcome: 'canceled' }), seq: 30 })
-  assert.equal(state.view.queued, requestId)
-  assert.deepEqual(state.queuedAt, { target: 'next-step', index: 0 })
-  state = projection.apply(state, { ...insert(revise, { start: 0, inserted: [], removedCount: 1, outcome: 'canceled' }), seq: 31 })
-  assert.equal(state.queue, null)
-  assert.equal(state.queuedAt, null)
-  assert.equal(state.view.queued, null)
-  assert.equal(state.view.phase, 'drafting')
-
-  let claimed = pending([mode(true), insert(revise)]).state
-  claimed = projection.apply(claimed, { ...insert(revise, { start: 0, inserted: [], removedCount: 1 }), seq: 30 })
-  assert.equal(claimed.queue.requestId, requestId)
-  assert.equal(claimed.queuedAt, null)
-  // An interrupted claim can return the same notice to next-turn and be canceled there.
-  claimed = projection.apply(claimed, { ...insert(revise, { target: 'next-turn', start: 0 }), seq: 31 })
-  assert.deepEqual(claimed.queuedAt, { target: 'next-turn', index: 0 })
-  claimed = projection.apply(claimed, { ...insert(revise, { target: 'next-turn', start: 0, inserted: [], removedCount: 1, outcome: 'canceled' }), seq: 32 })
-  assert.equal(claimed.queue, null)
-  assert.equal(claimed.view.queued, null)
-
-  let lost = pending([mode(true), insert(revise)]).state
-  lost = projection.apply(lost, { ...insert(revise, { start: 0, inserted: [], removedCount: 1 }), seq: 30 })
-  lost = projection.apply(lost, { ...turnEnd('aborted'), seq: 31 })
-  assert.equal(lost.queue, null)
-  assert.equal(lost.view.queued, null)
-  assert.equal(lost.history.length, 0)
+  const cancelFirst = insert(null, { inserted: [], removedCount: 1, outcome: 'canceled' })
+  const shifted = [...pending, mode(true), insert(other), insert(revise, { start: 1 }), cancelFirst]
+  assert.equal(replay(shifted).view.queued, decision.requestId)
+  const canceled = replay([...shifted, cancelFirst, admit(revise)])
+  assert.equal(canceled.view.queued, null)
+  assert.equal(canceled.view.phase, 'drafting')
+  assert.deepEqual(canceled.history, [])
 })
 
-test('explicit approval queues while pending and requires a matching admission', () => {
-  const approve = decisionMessage('approve-1', packet('approve', { revision: rev(2), title: 'Approved title' }))
-  const { state } = pending([insert(approve)])
-  assert.equal(state.view.phase, 'pending_approval')
-  assert.equal(state.view.queued, state.queue.requestId)
-  const claimed = projection.apply(state, { ...insert(approve, { start: 0, inserted: [], removedCount: 1 }), seq: 30 })
-  assert.equal(claimed.view.phase, 'pending_approval')
-  const admitted = projection.apply(claimed, { ...admit(approve), seq: 31 })
+const claim = insert(null, { inserted: [], removedCount: 1 })
+
+test('an unadmitted claim can be requeued and canceled, or discarded at turn end', () => {
+  const decision = packet('revise')
+  const revise = decisionMessage('claim', decision)
+  const claimed = [...pending, mode(true), insert(revise), claim]
+  assert.equal(replay(claimed).view.queued, decision.requestId)
+  const requeue = insert(revise, { target: 'next-turn' })
+  const cancel = insert(null, { target: 'next-turn', inserted: [], removedCount: 1, outcome: 'canceled' })
+  for (const outcome of [[requeue, cancel], [turnEnd('aborted')]]) {
+    const lost = replay([...claimed, ...outcome, admit(revise)])
+    assert.equal(lost.view.queued, null)
+    assert.equal(lost.view.phase, 'drafting')
+    assert.deepEqual(lost.history, [])
+  }
+})
+
+test('explicit approval admits only the matching queued request and preserves its submission turn', () => {
+  const decision = packet('approve', { title: 'Approved title' })
+  const approve = decisionMessage('approve-1', decision)
+  const claimed = [...pending, insert(approve), claim]
+  const wrong = decisionMessage('approve-2', packet('approve'))
+  const mismatch = replay([...claimed, admit(wrong)])
+  assert.equal(mismatch.view.phase, 'pending_approval')
+  assert.equal(mismatch.view.queued, decision.requestId)
+  const admitted = replay([...claimed, admit(approve)])
   assert.equal(admitted.view.phase, 'approved_executing')
   assert.equal(admitted.view.title, 'Approved title')
   assert.equal(admitted.view.turn, 1)
   assert.equal(admitted.view.queued, null)
-  assert.equal(admitted.history.length, 1)
-  const ended = projection.apply(admitted, { ...turnEnd('error'), seq: 32 })
+  assert.deepEqual(admitted.history, [decision])
+  const ended = projection.apply(admitted, turnEnd('error'))
   assert.equal(ended.view.phase, 'execution_ended')
   assert.equal(ended.view.turn, 1)
-
-  const wrong = decisionMessage('approve-2', packet('approve', { requestId: crypto.randomUUID(), revision: rev(2) }))
-  const mismatch = replay([...pendingEvents(), insert(approve), admit(wrong)])
-  assert.equal(mismatch.view.phase, 'pending_approval')
-  assert.equal(mismatch.view.queued, mismatch.state.queue.requestId)
 })
 
-test('implicit approval admits only a pending approving notice without a queued explicit decision', () => {
-  const implicit = decisionMessage('implicit', packet('approve', { implicit: true, revision: rev(2) }))
-  const base = pendingEvents()
-  let { state, view } = replay([...base, admit(implicit)])
-  assert.equal(view.phase, 'approved_executing')
-  assert.equal(view.queued, null)
-  assert.equal(state.history.at(-1).implicit, true)
-  assert.equal(replay([...base, admit(decisionMessage('bad', packet('revise', { implicit: true })))]).view.phase, 'pending_approval')
-  assert.equal(replay([...base, mode(true), admit(decisionMessage('ri', packet('revise', { implicit: true })))]).view.phase, 'drafting')
+test('implicit approval requires a pending plan and no queued explicit decision', () => {
+  const decision = packet('approve', { implicit: true })
+  const implicit = decisionMessage('implicit', decision)
+  const accepted = replay([...pending, admit(implicit)])
+  assert.equal(accepted.view.phase, 'approved_executing')
+  assert.equal(accepted.view.queued, null)
+  assert.deepEqual(accepted.history, [decision])
+  const revise = decisionMessage('invalid', packet('revise', { implicit: true }))
+  assert.equal(replay([...pending, mode(true), admit(revise)]).view.phase, 'drafting')
+  assert.equal(replay([...pending, mode(true), admit(implicit)]).view.phase, 'drafting')
   const explicit = decisionMessage('explicit', packet('approve'))
-  assert.equal(replay([...base, insert(explicit), admit(implicit)]).view.phase, 'pending_approval')
+  assert.equal(replay([...pending, insert(explicit), admit(implicit)]).view.phase, 'pending_approval')
 })
 
-test('manual mode changes withdraw or resume the same plan and a pinned plan starts a fresh cycle', () => {
-  const created = pendingEvents()
-  const initialState = projection.init({ id: sessionId, agentPreset: 'standard' })
-  assert.equal(initialState.entered, false)
-  let { state: enteredState, view } = replay(created)
-  assert.equal(enteredState.entered, true)
-  assert.equal(view.phase, 'pending_approval')
-  ;({ state: enteredState, view } = replay([...created, mode(true)]))
-  assert.equal(enteredState.entered, true)
-  assert.equal(view.phase, 'drafting')
-  assert.deepEqual(view.previous, {})
-  assert.equal(view.planId, planId)
-  assert.equal(view.revision, rev(2))
-  assert.equal(view.turn, null)
-  ;({ state: enteredState, view } = replay([...created, mode(true), mode(false)]))
-  assert.equal(enteredState.entered, true)
-  assert.equal(view.phase, 'withdrawn')
-  assert.equal(view.planId, planId)
-  ;({ view } = replay([...created, mode(true), mode(false), mode(true)]))
-  assert.equal(view.phase, 'drafting')
-  assert.equal(view.planId, planId)
-  const approved = decisionMessage('a', packet('approve', { revision: rev(2), implicit: true }))
-  ;({ state: enteredState, view } = replay([...created, admit(approved), turnEnd()]))
-  assert.equal(enteredState.entered, true)
-  assert.equal(view.phase, 'execution_ended')
-  const next = replay([...created, admit(approved), turnEnd(), mode(true)])
-  assert.equal(next.state.entered, true)
+test('re-entering planning withdraws or resumes the same unapproved plan', () => {
+  const resumed = replay([...pending, mode(true)]).view
+  assert.equal(resumed.phase, 'drafting')
+  assert.deepEqual(resumed.previous, {})
+  assert.equal(resumed.planId, planId)
+  assert.equal(resumed.revision, rev(2))
+  assert.equal(resumed.turn, null)
+  const withdrawn = replay([...pending, mode(true), mode(false)]).view
+  assert.equal(withdrawn.phase, 'withdrawn')
+  assert.equal(withdrawn.planId, planId)
+  assert.deepEqual(replay([...pending, mode(true), mode(false), mode(true)]).view, resumed)
+})
+
+test('a new cycle archives the pinned review without carrying feedback over to its draft', () => {
+  const decision = packet('approve', { implicit: true })
+  const approved = decisionMessage('a', decision)
+  const next = replay([...pending, admit(approved), turnEnd(), mode(true)])
   assert.equal(next.view.phase, 'drafting')
   assert.equal(next.view.planId, null)
   assert.equal(next.view.revision, null)
-  assert.equal(next.state.history.length, 0)
+  assert.deepEqual(next.history, [])
   assert.equal(next.view.previous[1].planId, planId)
   assert.equal(next.view.previous[1].phase, 'execution_ended')
   assert.equal(next.view.previous[1].title, 'Plan')
   assert.equal(next.view.previous[1].revision, rev(2))
-  assert.equal(next.state.previousReviews[planId].history.length, 1)
+  assert.deepEqual(next.previousReviews[planId].history, [decision])
 })
 
 test('malformed or spoofed decision notices are ignored', () => {
-  const base = pendingEvents()
   const valid = packet('approve')
   for (const message of [
     { ...decisionMessage('m', valid), source: { kind: 'user', form: 'notice', summary: 'x', decision: valid } },
@@ -322,7 +260,7 @@ test('malformed or spoofed decision notices are ignored', () => {
     decisionMessage('m', { ...valid, title: 7 }),
     decisionMessage('m', { ...valid, extra: true }),
   ]) {
-    assert.equal(replay([...base, insert(message)]).view.queued, null)
-    assert.equal(replay([...base, admit(message)]).view.phase, 'pending_approval')
+    assert.equal(replay([...pending, insert(message)]).view.queued, null)
+    assert.equal(replay([...pending, insert(message), admit(message)]).view.phase, 'pending_approval')
   }
 })

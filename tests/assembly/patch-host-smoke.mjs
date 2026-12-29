@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { KIT_MANIFEST } from '../../kit.manifest.mjs'
+import { PLAN_MODE_INSTRUCTIONS } from '../../assembly/upstream-presets.mjs'
 import { loadDshHost } from '../helpers/dsh-host.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -23,11 +24,9 @@ const presetPatches = ['standard', 'ptc', 'minimal', 'cordis', 'chat']
   .flat()
 const kitPatches = loadYaml(path.join(root, 'cordis.patch.yml'))
 
-const baseWarnings = []
-const baseComposition = applyEntryPatches([], [...basePatches, ...webPatches, ...presetPatches], (...args) => {
-  baseWarnings.push(args.join(' '))
-})
-assert.ok(baseComposition.data.length > 0, 'expected non-empty official base composition')
+const baseComposition = applyEntryPatches([], [...basePatches, ...webPatches, ...presetPatches])
+const chat = structuredClone(baseComposition.data.find(row => row.id === 'preset-chat'))
+assert.equal(chat.config.id, 'chat')
 
 const kitWarnings = []
 const applied = applyEntryPatches(baseComposition.data, kitPatches, (...args) => {
@@ -47,7 +46,6 @@ assert.equal(byId.get(KIT_MANIFEST.clientAnchor.patchId)?.group, true)
 
 for (const id of ['standard', 'ptc', 'cordis']) {
   const preset = byId.get(`preset-${id}`)
-  assert.ok(preset, `preset-${id} must exist`)
   const plugins = preset.config.plugins
   const files = plugins.find(entry => entry.id === 'tool-fs')
   assert.equal(files.name, id === 'ptc' ? 'dsh-meteo-plugin-kit/ptc/fs' : '@deepseek-ai/dsh-tool-fs')
@@ -57,9 +55,10 @@ for (const id of ['standard', 'ptc', 'cordis']) {
   assert.ok(plugins.some(entry => entry.id === 'pwsh-shell' && entry.group === true), `${id}: missing pwsh-shell`)
   const planning = plugins.find(entry => entry.id === 'planning')
   assert.deepEqual(planning.config.map(entry => entry.id), ['plan-mode', 'meteo-plan'])
-  assert.equal(typeof planning.config[0].config.section, 'string')
-  assert.ok(planning.config[0].config.section.includes('exit_plan_mode'))
+  assert.equal(planning.config[0].config.section.trimEnd(), PLAN_MODE_INSTRUCTIONS.trimEnd(), id)
+  const manager = plugins.find(entry => entry.id === 'tool-plugin-manager')
+  assert.deepEqual(manager.disabled, { __jsExpr: "!ctx.get('profileContext')" }, id)
 }
 
-assert.ok(byId.get('preset-chat'), 'preset-chat must remain intact')
+assert.deepEqual(byId.get('preset-chat'), chat, 'the chat preset must survive unchanged')
 console.log('Host cordis.patch.yml parse and applyPatches verification passed')

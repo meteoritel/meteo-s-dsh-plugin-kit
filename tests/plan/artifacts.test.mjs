@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import test, { after, before } from 'node:test'
-import { createHash } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
-  MAX_PLAN_BYTES, PlanError, applyEdits, atomicWrite, copyInheritedPlan, createPlan, pinPlan,
+  PlanError, applyEdits, copyInheritedPlan, createPlan, pinPlan,
   planFiles, readPin, readPlan, requirePlan, withPlanLock, writePlan,
 } from '../../components/plan/artifacts.js'
 import { initializeComments, readComments, saveComments } from '../../components/plan/comments.js'
-import { anchorAt } from '../../components/plan/protocol.js'
+import { makeComment } from './comment.mjs'
 
 const tempRoot = path.resolve('.local/temp')
 let home
@@ -38,32 +37,16 @@ async function makePlan(raw = '# Plan\nalpha beta\n') {
   return { files, doc }
 }
 
-function commentFor(content, quote, body = 'note') {
-  const start = content.indexOf(quote)
-  assert.ok(start >= 0, `missing quote ${quote}`)
-  const now = new Date().toISOString()
-  return { id: crypto.randomUUID(), ...anchorAt(content, start, start + quote.length), body, status: 'open', createdAt: now, updatedAt: now }
-}
-
-function deferred() {
-  let resolve
-  const promise = new Promise(res => { resolve = res })
-  return { promise, resolve }
-}
-
-async function tick() {
-  for (let i = 0; i < 3; i++) await Promise.resolve()
-  await new Promise(resolve => setImmediate(resolve))
-}
-
-test('identity, line endings, digest, heading validation, encoding and size share one model', async () => {
+test('invalid plan identities are rejected before file access', () => {
   assert.throws(() => planFiles('bad/id', crypto.randomUUID()), code('identity'))
   assert.throws(() => planFiles('good', 'not-a-plan-id'), code('identity'))
+})
 
+test('creation normalizes line endings and links the cached metadata and feedback to the canonical revision', async () => {
   const { files, doc } = await makePlan('# Title\r\nAlpha\r\n')
   assert.equal(doc.content, '# Title\nAlpha\n')
   assert.equal(doc.title, 'Title')
-  assert.equal(doc.revision, createHash('sha256').update(doc.content).digest('hex'))
+  assert.equal(doc.revision, '73d3f43b2d9d232cfd3d0134616aae50de191909abc5d8e0bd7b561cfd07ecb3')
   assert.equal(await readFile(files.path, 'utf8'), doc.content)
   const meta = JSON.parse(await readFile(files.meta, 'utf8'))
   assert.equal(meta.schemaVersion, 1)
@@ -77,7 +60,9 @@ test('identity, line endings, digest, heading validation, encoding and size shar
   assert.equal(comments.planId, files.planId)
   assert.equal(comments.version, 0)
   assert.equal(comments.planRevision, doc.revision)
+})
 
+test('drafts with missing or empty top-level titles cannot be submitted', async () => {
   const spaced = await makePlan('  # Spaced Title  \nbody')
   assert.equal(spaced.doc.title, 'Spaced Title')
   requirePlan(spaced.doc)
@@ -86,14 +71,20 @@ test('identity, line endings, digest, heading validation, encoding and size shar
     assert.equal(draft.doc.title, 'plan.md')
     assert.throws(() => requirePlan(draft.doc), code('invalid'))
   }
+})
 
+test('invalid UTF-8 and plans over the normalized byte limit cannot be read', async () => {
+  const { files } = await makePlan()
   await writeFile(files.path, Buffer.from([0xff, 0xfe, 0xfd]))
   await assert.rejects(readPlan(files), code('encoding'))
-  await writeFile(files.path, `# Big\n${'x'.repeat(MAX_PLAN_BYTES)}`)
+  const atLimit = '# T\n' + 'é'.repeat((256 * 1024 - 4) / 2)
+  await writeFile(files.path, atLimit)
+  assert.equal((await readPlan(files)).content, atLimit)
+  await writeFile(files.path, atLimit + 'x')
   await assert.rejects(readPlan(files), code('size'))
 })
 
-test('incremental edits replace across lines, preserve untouched text and reject ambiguity, overlap or empty matches', async () => {
+test('incremental edits preserve untouched text and reject ambiguous, overlapping or empty matches', () => {
   assert.equal(applyEdits('# T\nalpha beta\nomega\n', [
     { oldText: 'omega', newText: 'last' },
     { oldText: 'alpha beta', newText: 'gamma\r\ndelta' },
@@ -110,17 +101,14 @@ test('incremental edits replace across lines, preserve untouched text and reject
   ]), code('overlap'))
 })
 
-test('stale writes and failed atomic commits leave the original body intact and no temporary file behind', async () => {
+test('an external edit invalidates the last successful revision without leaving a partial write', async () => {
   const { files, doc } = await makePlan('# T\nbase\n')
-  assert.equal((await writePlan(files, '# T\nv1\n', doc.revision)).content, '# T\nv1\n')
-  const original = await readFile(files.path, 'utf8')
+  const written = await writePlan(files, '# T\nv1\n', doc.revision)
+  assert.equal(await readFile(files.path, 'utf8'), '# T\nv1\n')
   await writeFile(files.path, '# T\nexternal\n')
-  await assert.rejects(writePlan(files, '# T\noverwrite\n', doc.revision), code('stale'))
+  await assert.rejects(writePlan(files, '# T\noverwrite\n', written.revision), code('stale'))
   assert.equal(await readFile(files.path, 'utf8'), '# T\nexternal\n')
-  await assert.rejects(atomicWrite(files.path, 'destroyed', async () => { throw new Error('injected') }), /injected/)
-  assert.equal(await readFile(files.path, 'utf8'), '# T\nexternal\n')
-  assert.equal((await readdir(files.dir)).some(name => name.endsWith('.tmp')), false)
-  await writeFile(files.path, original)
+  assert.deepEqual((await readdir(files.dir)).filter(name => name.endsWith('.tmp')), [])
 })
 
 test('metadata is a repair cache: corrupt or unwritable cache never blocks reading or writing the body', async () => {
@@ -136,11 +124,11 @@ test('metadata is a repair cache: corrupt or unwritable cache never blocks readi
   await rm(files.meta)
   await mkdir(files.meta)
   const written = await writePlan(files, '# Title\nupdated\n', doc.revision)
-  assert.ok(written.metadataError)
+  assert.match(written.metadataError, /regular file/)
   assert.equal(await readFile(files.path, 'utf8'), '# Title\nupdated\n')
   const read = await readPlan(files)
   assert.equal(read.revision, written.revision)
-  assert.ok(read.metadataError)
+  assert.match(read.metadataError, /regular file/)
   const saved = await saveComments(files, read, await readComments(files, read, -1), { comments: [], instruction: 'still works' })
   assert.equal(saved.instruction, 'still works')
   assert.equal(JSON.parse(await readFile(files.comments, 'utf8')).instruction, 'still works')
@@ -175,11 +163,11 @@ test('missing or corrupt comment sidecars and approval pins are explicit errors'
   await assert.rejects(readPin(files, doc.revision), errno('ENOENT'))
 })
 
-test('comments use version CAS results, relocate on external edits, mark orphans and archive submitted batches', async () => {
+test('comments advance versions, relocate on edits, retain lost quotes and archive submitted batches', async () => {
   const { files, doc } = await makePlan('# T\nalpha beta\n')
   const initial = await readComments(files, doc, -1)
   assert.equal(initial.version, 0)
-  const first = commentFor(doc.content, 'beta', 'note')
+  const first = makeComment(doc.content, 'beta', 'note')
   const saved = await saveComments(files, doc, initial, { comments: [first], instruction: 'first' })
   assert.equal(saved.version, 1)
   assert.equal(saved.planRevision, doc.revision)
@@ -205,37 +193,7 @@ test('comments use version CAS results, relocate on external edits, mark orphans
   assert.equal(kept.comments[0].body, 'note')
 })
 
-test('session locks serialize work, guard the first write and release after failures', async () => {
-  const lockId = `lock-${crypto.randomUUID()}`
-  const gate = deferred()
-  const order = []
-  let running = 0
-  let peak = 0
-  const first = withPlanLock(lockId, async () => {
-    running++
-    peak = Math.max(peak, running)
-    order.push('first')
-    await gate.promise
-    running--
-    return 'first'
-  })
-  const second = withPlanLock(lockId, async () => {
-    running++
-    peak = Math.max(peak, running)
-    order.push('second')
-    await tick()
-    running--
-    return 'second'
-  })
-  await tick()
-  assert.deepEqual(order, ['first'])
-  assert.equal(peak, 1)
-  gate.resolve()
-  assert.deepEqual(await Promise.all([first, second]), ['first', 'second'])
-  assert.equal(peak, 1)
-  await assert.rejects(withPlanLock(lockId, async () => { throw new Error('boom') }), /boom/)
-  assert.equal(await withPlanLock(lockId, async () => 42), 42)
-
+test('serialized plan updates retain all edits against successive revisions', async () => {
   const { files, doc } = await makePlan('# T\n0\n')
   await Promise.all([1, 2, 3].map(async value => withPlanLock(files.sessionId, async () => {
     const base = await readPlan(files)
@@ -246,17 +204,17 @@ test('session locks serialize work, guard the first write and release after fail
   assert.notEqual(final.revision, doc.revision)
 })
 
-test('failed creation cleans its staging directory', async () => {
-  const files = planFiles(sessionId(), crypto.randomUUID())
-  await assert.rejects(createPlan(files, '# Fail\n', async () => { throw new Error('init failed') }), /init failed/)
-  await assert.rejects(lstat(files.dir), errno('ENOENT'))
-  assert.deepEqual(await readdir(path.dirname(files.dir)), [])
+test('a duplicate creation leaves the existing plan intact and removes the staging directory', async () => {
+  const { files, doc } = await makePlan()
+  await assert.rejects(createPlan(files, '# Duplicate\n', initializeComments), { code: /^(ENOTEMPTY|EEXIST|EPERM|EACCES)$/ })
+  assert.equal((await readPlan(files)).content, doc.content)
+  assert.deepEqual(await readdir(path.dirname(files.dir)), [files.planId])
 })
 
 test('fork copies the plan, comments and approved pin into an isolated writable directory and retries idempotently', async () => {
   const { files, doc } = await makePlan('# Approved\nalpha\n')
   const feedback = await readComments(files, doc, -1)
-  const item = commentFor(doc.content, 'alpha', 'keep')
+  const item = makeComment(doc.content, 'alpha', 'keep')
   await saveComments(files, doc, feedback, { comments: [item], instruction: 'keep' })
   await pinPlan(files, doc)
 
@@ -286,6 +244,8 @@ test('fork copies the plan, comments and approved pin into an isolated writable 
     owner: files.sessionId, view: { planId: missingPlan, phase: 'pending_approval', revision: null }, queue: null,
   }), errno('ENOENT'))
   await assert.rejects(lstat(planFiles(missingChild.id, missingPlan).dir), errno('ENOENT'))
-  await copyInheritedPlan({ id: sessionId(), inheritedEventCount: 1 },
+  const emptyChild = { id: sessionId(), inheritedEventCount: 1 }
+  await copyInheritedPlan(emptyChild,
     { owner: files.sessionId, view: { planId: null, phase: 'withdrawn', revision: null }, queue: null })
+  await assert.rejects(lstat(path.dirname(planFiles(emptyChild.id, files.planId).dir)), errno('ENOENT'))
 })

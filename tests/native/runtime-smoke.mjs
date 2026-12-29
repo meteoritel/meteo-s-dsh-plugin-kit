@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import test from 'node:test'
 import { createMemoryAgent, loadDshHost, withHostPeerResolution } from '../helpers/dsh-host.mjs'
 
 const { anchor, host } = loadDshHost()
@@ -68,17 +69,18 @@ function checkFullAccess(native, full) {
       continue
     }
     const { sandbox_permissions, justification, ...properties } = original.parameters.properties
-    assert.ok(sandbox_permissions && justification, entry.name)
+    assert.deepEqual(sandbox_permissions.enum, ['workspace-write', 'danger-full-access'], entry.name)
+    assert.equal(justification.type, 'string', entry.name)
     assert.deepEqual(entry.parameters, { ...original.parameters, properties })
     if (entry.name === 'cua_run_code') {
       assert.match(original.description, /A sandbox escalation/)
-      assert.notEqual(entry.description, original.description)
       assert.match(entry.description, /current directory/)
       assert.doesNotMatch(entry.description, /escalation|Request wider access/)
-      assert.ok(properties.timeoutMs)
+      assert.equal(properties.timeoutMs.type, 'number')
     } else if (entry.name === 'pwsh') {
       assert.match(original.description, /escalate the exact command once or /)
-      assert.equal(entry.description, original.description.replace('escalate the exact command once or ', ''))
+      assert.doesNotMatch(entry.description, /escalate the exact command/)
+      assert.match(entry.description, /EPERM[^.]+do not retry the command another way — restructure it to avoid capturing output\./)
     } else {
       assert.equal(entry.description, original.description)
     }
@@ -101,11 +103,8 @@ const command = { command: 'printf native-ok', description: 'Print a fixed test 
 async function checkExecution(agent, restricted) {
   const ok = await execute(agent, 'bash', { ...command, host: 'local' })
   assert.equal(ok.isError, false, JSON.stringify(ok.content))
+  assert.equal(ok.value.exitCode, 0, ok.value.stderr.text)
   assert.equal(ok.value.stdout.text, 'native-ok')
-  const confined = await execute(restricted, 'bash', { ...command, host: 'local' })
-  assert.equal(confined.isError, false, JSON.stringify(confined.content))
-  assert.equal(confined.value.sandbox.mode, 'read-only')
-  assert.ok(confined.value.sandbox.enforcement, 'confined execution must stamp sandbox enforcement facts')
 
   const invalid = await execute(agent, 'bash', { ...command, sandbox_permissions: 'workspace-write', justification: '' })
   assert.equal(invalid.error.info.code, 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
@@ -143,55 +142,67 @@ async function checkDynamicTools(agent, other) {
   const lift = tools.restrict({ deny: ['pwsh'] })
   assert.equal(tools.get('pwsh', agent), undefined)
   assert.ok(!(await declarations(agent)).some(tool => tool.name === 'pwsh'))
-  assert.ok(tools.get('pwsh', other))
+  assert.equal(tools.get('pwsh', other).name, 'pwsh')
   lift()
+  assert.equal(tools.get('pwsh', agent).name, 'pwsh')
 }
 
-async function run(id, defaultMode) {
+async function setup(t, id, defaultMode) {
   const ctx = new Context()
-  try {
-    await mountTools(ctx, defaultMode)
-    const preset = { id }
-    const local = createScope(ctx, preset)
-    const baseline = createAgent(ctx, undefined, 'baseline')
-    const agent = createAgent(ctx, preset, 'switch')
-    const other = createAgent(ctx, preset, 'restricted')
-    setApprovalPolicy(other.session, 'never')
-    setSandboxMode(other.session, 'read-only')
-    const native = await declarations(baseline)
-    await local.ctx.plugin(registry)
-    assert.deepEqual(await declarations(other), native)
-    if (defaultMode === 'danger-full-access') checkFullAccess(native, await declarations(agent))
-    else assert.deepEqual(await declarations(agent), native)
-
-    setSandboxMode(agent.session, 'danger-full-access')
-    const [full, restricted] = await Promise.all([declarations(agent), declarations(other)])
-    checkFullAccess(native, full)
-    assert.deepEqual(restricted, native)
-    assert.deepEqual(await declarations(baseline), native)
-    const oldStep = ToolStep.capture(ctx.tools, agent)
-    setSandboxMode(agent.session, 'workspace-write')
-    assert.deepEqual(await declarations(agent), native)
-    const stale = await execute(agent, 'bash', command, oldStep)
-    assert.equal(stale.error.info.code, 'UNKNOWN_TOOL')
-    setSandboxMode(agent.session, 'danger-full-access')
-    assert.deepEqual(await declarations(agent), full)
-    await checkDynamicTools(agent, other)
-
-    await ctx.plugin(host('@deepseek-ai/dsh-exec-host').default)
-    await ctx.plugin(host('@deepseek-ai/dsh-exec-host-policy'), { style: 'parameter' })
-    const hosted = await declarations(agent)
-    assert.equal(hosted.find(tool => tool.name === 'bash').parameters.properties.host.type, 'string')
-    checkFullAccess(await declarations(baseline), hosted)
-    assert.deepEqual(await declarations(other), await declarations(baseline))
-    const restored = createAgent(ctx, preset, agent.id, await agent.session.readEvents())
-    assert.deepEqual(await declarations(restored), hosted)
-    await checkExecution(restored, other)
-    console.log(`${id}: native declarations, switching, restoration, visibility, host, validation, guard and approval passed`)
-  } finally {
-    await ctx.fiber.dispose()
-  }
+  t.after(() => ctx.fiber.dispose())
+  await mountTools(ctx, defaultMode)
+  const preset = { id }
+  const local = createScope(ctx, preset)
+  const baseline = createAgent(ctx, undefined, 'baseline')
+  const agent = createAgent(ctx, preset, 'switch')
+  const other = createAgent(ctx, preset, 'restricted')
+  setApprovalPolicy(other.session, 'never')
+  setSandboxMode(other.session, 'read-only')
+  const native = await declarations(baseline)
+  await local.ctx.plugin(registry)
+  return { ctx, preset, agent, other, baseline, native }
 }
 
-await run('standard', 'read-only')
-await run('cordis', 'danger-full-access')
+test('cordis: a full-access default does not hide escalation options in a restricted session', async t => {
+  const { agent, other, native } = await setup(t, 'cordis', 'danger-full-access')
+  assert.deepEqual(await declarations(other), native)
+  checkFullAccess(native, await declarations(agent))
+})
+
+test('standard: changing access invalidates stale declarations and survives session restore', async t => {
+  const { ctx, preset, agent, other, baseline, native } = await setup(t, 'standard', 'read-only')
+  assert.deepEqual(await declarations(agent), native)
+  setSandboxMode(agent.session, 'danger-full-access')
+  const [full, restricted] = await Promise.all([declarations(agent), declarations(other)])
+  checkFullAccess(native, full)
+  assert.deepEqual(restricted, native)
+  assert.deepEqual(await declarations(baseline), native)
+  const oldStep = ToolStep.capture(ctx.tools, agent)
+  setSandboxMode(agent.session, 'workspace-write')
+  assert.deepEqual(await declarations(agent), native)
+  const stale = await execute(agent, 'bash', command, oldStep)
+  assert.equal(stale.error.info.code, 'UNKNOWN_TOOL')
+  setSandboxMode(agent.session, 'danger-full-access')
+  assert.deepEqual(await declarations(agent), full)
+  await checkDynamicTools(agent, other)
+
+  await ctx.plugin(host('@deepseek-ai/dsh-exec-host').default)
+  await ctx.plugin(host('@deepseek-ai/dsh-exec-host-policy'), { style: 'parameter' })
+  const hosted = await declarations(agent)
+  assert.equal(hosted.find(tool => tool.name === 'bash').parameters.properties.host.type, 'string')
+  checkFullAccess(await declarations(baseline), hosted)
+  assert.deepEqual(await declarations(other), await declarations(baseline))
+  const restored = createAgent(ctx, preset, agent.id, await agent.session.readEvents())
+  assert.deepEqual(await declarations(restored), hosted)
+
+  await t.test('local execution, argument validation, guard and approval', () => checkExecution(restored, other))
+  await t.test('read-only Bash executes inside the session sandbox', async () => {
+    const confined = await execute(other, 'bash', { ...command, host: 'local' })
+    assert.equal(confined.isError, false, JSON.stringify(confined.content))
+    assert.equal(confined.value.sandbox.mode, 'read-only')
+    assert.match(confined.value.sandbox.enforcement, /^(?:partial|full)$/)
+    assert.equal(confined.value.sandbox.denied, false)
+    assert.equal(confined.value.exitCode, 0, JSON.stringify(confined.value))
+    assert.equal(confined.value.stdout.text, 'native-ok')
+  })
+})

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { Readable } from 'node:stream'
 import { PLAN_STATUS } from '../../components/plan/prompt.js'
 import { anchorAt } from '../../components/plan/protocol.js'
 import { loadDshHost, withHostPeerResolution } from '../helpers/dsh-host.mjs'
+import { invokeJson } from '../helpers/http.mjs'
 
 const { anchor, host } = loadDshHost()
 const { Context } = host('@deepseek-ai/cordis')
@@ -67,41 +67,31 @@ async function run(presetName) {
       : ({ kind: 'enter', messages: payload.messages, startsRequestSeries: true })
     return ctx.waterfall(scopeTarget(agent, agent), 'agent/pre-step', payload, enter)
   }
-  async function execute(name, args, tail = '') {
-    const callId = crypto.randomUUID()
-    const code = `inspect(await tools.${name}(${JSON.stringify(args)}));${tail}`
-    const call = ptc
-      ? { type: 'tool-call', name: 'run_code', id: callId, arguments: JSON.stringify({ code, description: 'Exercise file tools' }) }
-      : { type: 'tool-call', name, id: callId, arguments: JSON.stringify(args) }
-    let nested
-    const release = ctx.on('tools/result', (exec, result) => {
-      if (exec.name === name && exec.rootCallId === callId) nested = result
-    })
-    const tools = ctx.get('tools')
-    const batch = await tools.execute({ calls: [call], agent, log: { turn: 1, step: 1 },
-      toolStep: ToolStep.capture(tools, agent), signal: AbortSignal.timeout(10000) })
-    release()
-    session.append('step/end', { turn: 1, step: 1 })
-    const outer = batch.results[0].result
-    if (ptc) assert.ok(nested, JSON.stringify(outer))
-    if (nested?.concludesTurn) assert.ok(outer.concludesTurn, JSON.stringify(outer))
-    return ptc ? nested : outer
-  }
-  async function program(code) {
-    assert.ok(ptc, 'sequential program smoke applies to PTC')
-    const callId = crypto.randomUUID()
+  async function dispatch(name, args) {
+    const id = crypto.randomUUID()
+    const call = { type: 'tool-call', id, name, arguments: JSON.stringify(args) }
     const nested = []
     const release = ctx.on('tools/result', (exec, result) => {
-      if (exec.rootCallId === callId && exec.name.startsWith('plan_file_')) nested.push({ name: exec.name, result })
+      if (exec.rootCallId === id && exec.name !== name) nested.push({ name: exec.name, result })
     })
-    const call = { type: 'tool-call', name: 'run_code', id: callId,
-      arguments: JSON.stringify({ code, description: 'Exercise sequential plan tools' }) }
-    const tools = ctx.get('tools')
-    const batch = await tools.execute({ calls: [call], agent, log: { turn: 1, step: 1 },
-      toolStep: ToolStep.capture(tools, agent), signal: AbortSignal.timeout(10000) })
-    release()
-    session.append('step/end', { turn: 1, step: 1 })
-    return { outer: batch.results[0].result, nested }
+    try {
+      const tools = ctx.get('tools')
+      const batch = await tools.execute({ calls: [call], agent, log: { turn: 1, step: 1 },
+        toolStep: ToolStep.capture(tools, agent), signal: AbortSignal.timeout(10000) })
+      session.append('step/end', { turn: 1, step: 1 })
+      return { outer: batch.results[0].result, nested }
+    } finally {
+      release()
+    }
+  }
+  async function execute(name, args, tail = '') {
+    if (!ptc) return (await dispatch(name, args)).outer
+    const code = `inspect(await tools.${name}(${JSON.stringify(args)}));${tail}`
+    const { outer, nested } = await dispatch('run_code', { code, description: 'Exercise file tools' })
+    const [first] = nested
+    assert.equal(first?.name, name, JSON.stringify(outer))
+    if (first.result.concludesTurn) assert.ok(outer.concludesTurn, JSON.stringify(outer))
+    return first.result
   }
   const replay = () => {
     const unit = units.get('meteoPlanFile')
@@ -109,12 +99,10 @@ async function run(presetName) {
   }
   const request = async (action, fields = {}, principal = 'owner') => {
     const body = { sessionId: id, planId: replay().view.planId, action, ...fields }
-    const req = Readable.from([Buffer.from(JSON.stringify(body))])
-    req.method = 'POST'
-    req.headers = { 'content-type': 'application/json' }
-    let response
-    await route.handler(req, { setHeader() {}, end(text) { response = JSON.parse(text) } }, { principal: { kind: principal } })
-    return response
+    const { payload } = await invokeJson(route.handler, {
+      body: JSON.stringify(body), peer: { principal: { kind: principal } },
+    })
+    return payload
   }
   const workspaceRegistry = { archivedSessionIds: [] }
   try {
@@ -170,7 +158,6 @@ async function run(presetName) {
     assert.match(activePolicy, /plan_file_submit/)
     assert.match(await status(), /Plan mode is active/)
     assert.equal(registered('exit_plan_mode'), undefined)
-    assert.ok(registered('plan_file_write'))
     await boundary()
     const write = await execute('plan_file_write', { content: '# Draft\r\nalpha beta', expectedRevision: null })
     assert.ok(!write.isError, JSON.stringify(write))
@@ -181,18 +168,22 @@ async function run(presetName) {
     const failed = await execute('plan_file_submit', { revision })
     assert.ok(failed.isError && !failed.concludesTurn)
     const readableAfterFailure = await execute('plan_file_read', {})
-    assert.ok(!readableAfterFailure.isError, JSON.stringify(readableAfterFailure))
+    assert.equal(readableAfterFailure.value.content, '# Draft\nalpha gamma')
     assert.equal(readableAfterFailure.value.revision, edit.value.revision)
     const tail = 'try { await tools.plan_file_write({content:"# Wrong",expectedRevision:null}) } catch (e) { inspect(e.message) }'
     assert.ok((await execute('plan_file_submit', { revision: edit.value.revision }, tail)).concludesTurn)
-    if (ptc) assert.ok(events.filter(e => e.type === 'tool/ptc-dispatch').at(-1).data.isError)
+    if (ptc) {
+      const blocked = events.findLast(e => e.type === 'tool/ptc-dispatch').data
+      assert.equal(blocked.name, 'plan_file_write')
+      assert.equal(blocked.isError, true)
+    }
     rejectExit = true
     end()
     assert.equal(replay().view.exitReady, true)
     assert.equal(await policy(), activePolicy)
     assert.match(await status(), /waiting to leave plan mode/)
     rejectExit = false
-    await request('retryExit')
+    assert.equal((await request('retryExit')).result.phase, 'pending_approval')
     assert.equal(controller.get(agent).active, false)
     assert.equal(replay().view.phase, 'pending_approval')
     assert.equal(registered('plan_file_edit'), undefined)
@@ -213,6 +204,7 @@ async function run(presetName) {
     assert.equal((await request('save', save)).error.code, 'conflict')
     const action = { revision: snapshot.revision, expectedVersion: 1, requestId: crypto.randomUUID() }
     const [first, second] = await Promise.all([request('revise', action), request('revise', action)])
+    assert.equal(first.result.requestId, action.requestId)
     assert.deepEqual(first, second)
     assert.equal(wakes, 1)
     assert.equal(replay().view.queued, action.requestId)
@@ -261,23 +253,21 @@ async function run(presetName) {
     await boundary()
     let cycleId
     if (ptc) {
-      const result = await program([
+      const code = [
         "const first = await tools.plan_file_write({ content: '# Cycle\\r\\nalpha beta', expectedRevision: null })",
         "const second = await tools.plan_file_edit({ baseRevision: first.revision, edits: [{ oldText: 'beta', newText: 'gamma' }] })",
         "const third = await tools.plan_file_submit({ revision: second.revision })",
         'inspect({ written: first.revision, edited: second.revision, submitted: third.revision })',
-      ].join('\n'))
-      assert.ok(result.outer.concludesTurn, JSON.stringify(result.outer))
-      const writes = result.nested.filter(item => item.name === 'plan_file_write')
-      const edits = result.nested.filter(item => item.name === 'plan_file_edit')
-      const submits = result.nested.filter(item => item.name === 'plan_file_submit')
-      assert.equal(writes.length, 1)
-      assert.equal(edits.length, 1)
-      assert.equal(submits.length, 1)
-      assert.ok(!writes[0].result.isError && !edits[0].result.isError && !submits[0].result.isError,
-        JSON.stringify(result.nested))
-      assert.ok(submits[0].result.concludesTurn)
-      cycleId = writes[0].result.value.planId
+      ].join('\n')
+      const { outer, nested } = await dispatch('run_code', { code, description: 'Exercise sequential plan tools' })
+      assert.ok(outer.concludesTurn, JSON.stringify(outer))
+      assert.deepEqual(nested.map(item => item.name), ['plan_file_write', 'plan_file_edit', 'plan_file_submit'])
+      const [written, edited, submitted] = nested.map(item => item.result.value)
+      assert.equal(edited.planId, written.planId)
+      assert.notEqual(edited.revision, written.revision)
+      assert.equal(submitted.revision, edited.revision)
+      assert.equal(submitted.planId, written.planId)
+      cycleId = written.planId
     } else {
       const write = await execute('plan_file_write', { content: '# Cycle\r\nalpha beta', expectedRevision: null })
       assert.ok(!write.isError, JSON.stringify(write))
@@ -370,7 +360,6 @@ async function run(presetName) {
     assert.equal(packet.comments[0].quote, 'gamma')
     assert.equal(packet.instruction, 'follow')
     const renderedNotice = approvalNotice.content[0].text
-    assert.throws(() => JSON.parse(renderedNotice))
     assert.match(renderedNotice, /^\[Plan Review: Approved \(Implicit\)\]/)
     assert.match(renderedNotice, /Call `plan_file_read` first/)
     assert.match(renderedNotice, /\[anchor lost\]\n<plan-quote>\ngamma\n<\/plan-quote>\nComment: keep this/)
@@ -381,7 +370,7 @@ async function run(presetName) {
       requestId: crypto.randomUUID() })
     assert.equal(raced.error.code, 'busy')
     assert.equal(wakes, wakesBeforeRace)
-    assert.equal(replay().queue, null)
+    assert.equal(replay().view.queued, null)
     for (const message of raceAccepted.messages) session.append('user/message', message)
     assert.equal(replay().view.phase, 'approved_executing')
     assert.equal(await status(), PLAN_STATUS.executing)
@@ -409,7 +398,6 @@ async function run(presetName) {
     assert.equal(failedRevise.error.code, 'unavailable')
     assert.equal(controller.get(agent).active, false)
     assert.equal(replay().view.phase, 'withdrawn')
-    assert.equal(replay().queue, null)
     assert.equal(replay().view.queued, null)
     assert.equal(await readFile(retrySnapshot.path, 'utf8'), '# Retry\nbody')
     controller.set(agent, true)

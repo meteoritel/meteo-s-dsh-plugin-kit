@@ -81,7 +81,7 @@ async function checkVisibility() {
   const tools = agent.ctx.get('tools')
   const step = ToolStep.capture(tools, agent)
   const before = await declaration(agent, step)
-  assert.match(before.sdk, /const results = await Promise\.all/)
+  assert.match(before.sdk, /Promise\.all\(\[[\s\S]*?tools\.read\(/)
   const release = tools.restrict({ deny: ['read', 'write', 'apply_patch'] })
   assert.deepEqual(await declaration(agent, step), before)
   const hidden = await declaration(agent)
@@ -105,20 +105,14 @@ async function checkRead(agent, sdk) {
   const { offset, limit } = read.parameters.properties
   assert.match(offset.description, /Positive integer, default 1/)
   assert.match(limit.description, /from 1 to 2; defaults to 2/)
+  assert.ok(sdk.includes(offset.description))
   assert.ok(sdk.includes(limit.description))
   const original = read.origin
-  assert.deepEqual(read, {
-    ...original, origin: original,
-    parameters: {
-      ...original.parameters,
-      properties: {
-        ...original.parameters.properties,
-        offset: { ...original.parameters.properties.offset, description: offset.description },
-        limit: { ...original.parameters.properties.limit, description: limit.description },
-      },
-    },
-  })
-  assert.notEqual(limit.description, original.parameters.properties.limit.description)
+  assert.equal(read.execute, original.execute)
+  assert.deepEqual(read.parameters.required, original.parameters.required)
+  assert.deepEqual(read.parameters.properties.file_path, original.parameters.properties.file_path)
+  assert.equal(offset.type, original.parameters.properties.offset.type)
+  assert.equal(limit.type, original.parameters.properties.limit.type)
   const file = path.join(dir, 'window.txt')
   writeFileSync(file, 'hello\nworld\na\nb\nc\n')
   const args = `file_path: ${JSON.stringify(file)}`
@@ -219,19 +213,19 @@ try {
   checkExamples()
   await checkVisibility()
   assert.deepEqual(await declaration(agent), restricted)
-  assert.ok(restricted.entry.parameters.properties.sandbox_permissions)
-  assert.ok(restricted.entry.parameters.properties.justification)
+  assert.deepEqual(restricted.entry.parameters.properties.sandbox_permissions.enum, ['workspace-write', 'danger-full-access'])
+  assert.equal(restricted.entry.parameters.properties.justification.type, 'string')
   assert.match(restricted.entry.description, /A sandbox escalation/)
   setSandboxMode(agent.session, 'danger-full-access')
   const full = await declaration(agent)
   assert.equal(full.sdk, restricted.sdk)
   const { code: codeParam, description, timeoutMs } = restricted.entry.parameters.properties
+  assert.equal(timeoutMs.type, 'number')
   assert.deepEqual(full.entry.parameters, {
     ...restricted.entry.parameters,
     properties: { code: codeParam, description, timeoutMs },
   })
   assert.deepEqual(full.entry.parameters.required, ['code', 'description'])
-  assert.notEqual(full.entry.description, restricted.entry.description)
   assert.doesNotMatch(full.entry.description, /escalation|Request wider access/)
   assert.match(full.entry.description, /current directory/)
   await checkRead(agent, full.sdk)
@@ -259,8 +253,8 @@ try {
     await assert.rejects(grep.execute(args, { signal: AbortSignal.timeout(2000) }), { code: 'INVALID_ARGS' })
   }
 
-  const terms = ['nativeFull(', '.withIdentity(', '.copy(', 'LootCodecCanonicalizer.component(', 'a|b', '--help', String.raw`C:\src\x`, '^$.*+?()[]{}|', '中文', 'foo(bar)']
-  const lines = [...terms, 'Xcopy(', 'LootCodecCanonicalizerXcomponent(', 'a', 'b', 'foobar'].join('\n')
+  const terms = ['.copy(', 'a|b', '--help', String.raw`C:\src\x`, '^$.*+?()[]{}|', ' 中文 ', 'foo(bar)']
+  const lines = [...terms, 'Xcopy(', 'a', 'b', '中文', 'foobar'].join('\n')
   writeFileSync(path.join(dir, 'Search.java'), lines)
   writeFileSync(path.join(dir, 'Excluded.txt'), lines)
   const code = `

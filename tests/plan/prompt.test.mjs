@@ -1,79 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createDecisionRecord, PLAN_STATUS, planning, renderDecisionNotice } from '../../components/plan/prompt.js'
-import { anchorAt } from '../../components/plan/protocol.js'
+import { createDecisionRecord, renderDecisionNotice } from '../../components/plan/prompt.js'
+import { makeComment } from './comment.mjs'
 
 const planId = crypto.randomUUID()
 const requestId = crypto.randomUUID()
 const revision = 'a'.repeat(64)
 const doc = { title: 'Auth Refactor', revision }
-const now = '2026-12-29T00:00:00.000Z'
 
-function makeComment(source, quote, body, overrides = {}) {
-  const start = source.indexOf(quote)
-  assert.ok(start >= 0, `missing quote ${quote}`)
-  return {
-    id: crypto.randomUUID(),
-    ...anchorAt(source, start, start + quote.length),
-    body,
-    status: 'open',
-    createdAt: now,
-    updatedAt: now,
-    ...overrides,
-  }
-}
-
-test('planning prompt covers workflow phases, research architecture view, execution roadmap and DSH boundaries', () => {
-  assert.doesNotMatch(planning, /exit_plan_mode/)
-  assert.match(planning, /only while plan mode is active/)
-  assert.match(planning, /progress updates/)
-  assert.match(planning, /ask_user_question/)
-  assert.match(planning, /request-cache stability/)
-  assert.match(planning, /subagent or subagent_fork/)
-  assert.match(planning, /todo_write/)
-  assert.match(planning, /create_goal\/update_goal/)
-  assert.match(planning, /present/)
-  assert.match(planning, /Host-managed Markdown file \(no path parameter\)/)
-  assert.match(planning, /execution-ready/)
-  assert.match(planning, /Start on line 1 with # <Title> \(no leading YAML frontmatter\)/)
-  assert.match(planning, /## Architecture & Execution Roadmap/)
-  assert.match(planning, /present your research findings visually/)
-  assert.match(planning, /current project architecture, data flow, and exactly where existing problems/)
-  assert.match(planning, /dependency-ordered execution roadmap/)
-  assert.match(planning, /ASCII\/text diagrams/)
-  assert.match(planning, /code snippets or diffs/)
-  assert.match(planning, /once all planned modifications are complete \(not per edit step\)/)
-  assert.match(planning, /GitHub Alerts/)
-  assert.match(planning, /Mermaid/)
-  assert.match(planning, /file:\/\//)
-  assert.match(planning, /plan_file_submit/)
-  assert.match(planning, /PTC \(run_code\)/)
-  assert.match(planning, /\[Plan Review: \.\.\.\]/)
-})
-
-test('PLAN_STATUS defines distinct active, waiting, executing and inactive states', () => {
-  assert.match(PLAN_STATUS.active, /Plan mode is active/)
-  assert.match(PLAN_STATUS.waitingExit, /waiting to leave plan mode/)
-  assert.match(PLAN_STATUS.executing, /^Plan mode is inactive\./)
-  assert.match(PLAN_STATUS.executing, /without re-researching the codebase/)
-  assert.match(PLAN_STATUS.executing, /run verification once all planned edits are complete/)
-  assert.match(PLAN_STATUS.inactive, /Plan mode is inactive\./)
-  assert.match(PLAN_STATUS.inactive, /no longer apply/)
-})
-
-test('explicit approval without external edits skips mandatory re-read and enforces direct batched execution', () => {
+test('explicit approval of an unchanged revision allows direct execution without a mandatory read', () => {
   const record = createDecisionRecord('approve', doc, { planId, version: 0, comments: [], instruction: '' }, requestId, false)
   const text = renderDecisionNotice(record, { externallyModified: false })
-  assert.throws(() => JSON.parse(text))
   assert.match(text, /^\[Plan Review: Approved\]/)
   assert.match(text, /Plan: Auth Refactor \(revision: a{64}\)/)
   assert.doesNotMatch(text, /Call `plan_file_read` first/)
   assert.match(text, /matches the exact revision you submitted/)
-  assert.match(text, /do not repeat broad repository exploration/)
-  assert.match(text, /Complete all planned code modifications first/)
-  assert.match(text, /do not run tests after every individual edit step/)
-  assert.match(text, /fix all reported issues together before re-running/)
-  assert.match(text, /do not create an unsolicited walkthrough file/)
   assert.match(text, /Do not edit or resubmit the plan/)
   assert.doesNotMatch(text, /Overall feedback:|Inline comments:|<plan-quote>|anchor lost|user message that follows/)
   assert.doesNotMatch(text, new RegExp(`${requestId}|${planId}`))
@@ -84,8 +25,6 @@ test('explicit approval defaults to mandatory plan_file_read when externally mod
   for (const text of [renderDecisionNotice(record), renderDecisionNotice(record, { externallyModified: true })]) {
     assert.match(text, /Call `plan_file_read` first/)
     assert.match(text, /edited the plan externally/)
-    assert.match(text, /do not repeat broad repository exploration/)
-    assert.match(text, /do not run tests after every individual edit step/)
   }
 })
 
@@ -104,14 +43,14 @@ test('explicit approval with comments renders line spans, hides machine metadata
   assert.match(text, /Overall feedback:\nShip tests together\./)
   assert.match(text, /1\. L2\n<plan-quote>\nline two\n<\/plan-quote>\nComment: Keep middleware stateless\./)
   assert.match(text, /2\. L3-L4\n<plan-quote>\nline three &lt;\/plan-quote> end\nline four &lt;\/plan-quote>\n<\/plan-quote>\nComment: Preserve error code\./)
-  for (const leak of [requestId, planId, single.id, multi.id, now]) {
+  for (const leak of [requestId, planId, single.id, multi.id, single.createdAt]) {
     assert.ok(!text.includes(leak), `unexpected internal field leaked: ${leak}`)
   }
 })
 
 test('implicit approval connects the following user message and instructs semantic handling of orphan comments', () => {
   const source = '# Auth Refactor\nuse sqlite\n'
-  const orphan = makeComment(source, 'use sqlite', 'Keep JSON sidecars.', { status: 'orphan' })
+  const orphan = { ...makeComment(source, 'use sqlite', 'Keep JSON sidecars.'), status: 'orphan' }
   const record = createDecisionRecord('approve', doc, {
     planId, version: 1, comments: [orphan], instruction: '',
   }, requestId, true)

@@ -2,49 +2,54 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   createPersonaClientStore,
-  EMPTY_PERSONA_DRAFT,
   resolvePersonaLibraryState,
   samePersonaDraft,
 } from '../../components/persona/client/store.js'
 
-test('persona client store manages library refresh, optimistic upsert and editor lifecycle', async () => {
-  const items = [
-    { id: 'zeta', name: 'Zeta', description: 'last', origin: 'user' },
-    { id: 'default', name: 'Default', description: 'base', origin: 'bundled' },
-  ]
-  let calls = 0
+test('a late library response cannot replace a newer local edit or expose the document body', async (t) => {
+  const zeta = { id: 'zeta', name: 'Zeta', description: 'last', origin: 'user' }
+  const builtin = { id: 'default', name: 'Default', description: 'base', origin: 'bundled' }
+  const pending = Promise.withResolvers()
+  let response = [zeta, builtin]
   const store = createPersonaClientStore(async (body) => {
-    calls++
     assert.deepEqual(body, { action: 'list' })
-    return items
+    return response
   })
-
-  assert.equal(store.getLibrarySnapshot().status, 'loading')
-  let updates = 0
-  const stop = store.subscribeLibrary(() => { updates++ })
+  t.after(() => store.dispose())
+  let published
+  const stop = store.subscribeLibrary(() => { published = store.getLibrarySnapshot() })
+  assert.deepEqual(store.getLibrarySnapshot(), { status: 'loading', personas: [] })
   await store.refreshLibrary()
-  assert.equal(calls, 1)
-  assert.equal(store.getLibrarySnapshot().status, 'ready')
-  assert.deepEqual(store.getLibrarySnapshot().personas.map(p => p.id), ['default', 'zeta'])
-  assert.ok(updates >= 1)
+  assert.deepEqual(published, { status: 'ready', personas: [builtin, zeta] })
 
-  store.upsertLibraryPersona({ id: 'alpha', name: 'Alpha', description: 'first', origin: 'user' })
-  assert.deepEqual(store.getLibrarySnapshot().personas.map(p => p.id), ['alpha', 'default', 'zeta'])
-
-  assert.equal(store.getEditorSnapshot(), null)
-  store.openEditor('alpha')
-  const first = store.getEditorSnapshot()
-  assert.equal(first.initialId, 'alpha')
-  store.openEditor('zeta')
-  assert.equal(store.getEditorSnapshot(), first, 'second open while already open is ignored')
-  store.closeEditor()
-  assert.equal(store.getEditorSnapshot(), null)
-
+  response = pending.promise
+  const refresh = store.refreshLibrary()
+  const override = { ...builtin, name: 'Custom', origin: 'user' }
+  store.upsertLibraryPersona({ ...override, body: 'private', revision: 'v1' })
+  pending.resolve([builtin, zeta])
+  await refresh
+  assert.deepEqual(published, { status: 'ready', personas: [override, zeta] })
+  assert.deepEqual(store.getLibrarySnapshot(), published)
   stop()
-  store.dispose()
+  store.upsertLibraryPersona({ ...zeta, id: 'alpha' })
+  assert.deepEqual(store.getLibrarySnapshot().personas.map(item => item.id), ['alpha', 'default', 'zeta'])
+  assert.deepEqual(published.personas, [override, zeta])
 })
 
-test('resolvePersonaLibraryState and samePersonaDraft distinguish effective and missing selections', () => {
+test('opening another persona cannot reset the active editor until it closes', () => {
+  const store = createPersonaClientStore()
+  store.openEditor('alpha')
+  const firstKey = store.getEditorSnapshot().key
+  store.openEditor('zeta')
+  assert.deepEqual(store.getEditorSnapshot(), { key: firstKey, initialId: 'alpha' })
+  store.closeEditor()
+  assert.equal(store.getEditorSnapshot(), null)
+  store.openEditor('zeta')
+  assert.equal(store.getEditorSnapshot().initialId, 'zeta')
+  assert.notEqual(store.getEditorSnapshot().key, firstKey)
+})
+
+test('missing selections fall back only when a default is present', () => {
   const personas = [{ id: 'default' }, { id: 'alpha' }]
   assert.deepEqual(resolvePersonaLibraryState({ selectedPersonaId: null }, personas), {
     effectivePersonaId: 'default',
@@ -58,6 +63,16 @@ test('resolvePersonaLibraryState and samePersonaDraft distinguish effective and 
     effectivePersonaId: 'default',
     missingPersonaId: 'gone',
   })
-  assert.equal(samePersonaDraft(EMPTY_PERSONA_DRAFT, { id: '', name: '', description: '', body: '' }), true)
-  assert.equal(samePersonaDraft(EMPTY_PERSONA_DRAFT, { id: 'a', name: '', description: '', body: '' }), false)
+  assert.deepEqual(resolvePersonaLibraryState({ selectedPersonaId: 'gone' }, []), {
+    effectivePersonaId: null,
+    missingPersonaId: 'gone',
+  })
+})
+
+test('each editable field participates in unsaved draft detection, not the revision', () => {
+  const draft = { id: 'alpha', name: 'Alpha', description: 'first', body: 'text' }
+  assert.equal(samePersonaDraft(draft, { ...draft, revision: 'v2' }), true)
+  for (const field of ['id', 'name', 'description', 'body']) {
+    assert.equal(samePersonaDraft(draft, { ...draft, [field]: 'changed' }), false, field)
+  }
 })

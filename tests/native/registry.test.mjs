@@ -64,10 +64,12 @@ test('only complete pairs from the same DSH family are escalation parameters', (
     tool('nested', { payload: { type: 'object', properties: command } }),
   ]
   const root = nativeDeclarations(ctx, { getAll: () => business }, fields)
-  root.getAll(full).forEach((entry, index) => assert.equal(entry, business[index]))
+  const visible = root.getAll(full)
+  assert.equal(visible.length, business.length)
+  business.forEach((entry, index) => assert.equal(visible[index], entry, entry.name))
 })
 
-test('late registrations, withdrawals and replacements retain the source disposers', () => {
+test('disposers withdraw late registrations and included replacements from all lookups', () => {
   let current
   const remove = () => { current = undefined }
   const source = {
@@ -79,17 +81,20 @@ test('late registrations, withdrawals and replacements retain the source dispose
   const root = nativeDeclarations(ctx, source, fields)
   assert.deepEqual(root.getAll(full), [])
   const first = tool('late', fields.command, ['justification'])
-  assert.equal(root.register(first), remove)
+  const withdraw = root.register(first)
   const projected = root.get('late', full)
   assert.equal(projected.origin, first)
   assert.deepEqual(projected.parameters, { type: 'object', properties: {} })
-  remove()
+  withdraw()
   assert.equal(root.get('late', full), undefined)
   assert.deepEqual(root.getAll(full), [])
   const second = tool('late', fields.operation)
-  assert.equal(root.include({ get: () => second }), remove)
+  const exclude = root.include({ get: name => name === 'late' ? second : undefined })
   assert.equal(root.getAll(full)[0].origin, second)
-  assert.notEqual(root.get('late', full), projected)
+  assert.equal(root.get('late', full).origin, second)
+  exclude()
+  assert.equal(root.get('late', full), undefined)
+  assert.deepEqual(root.getAll(full), [])
 })
 
 test('named programs keep lazy controls, callbacks, symbols and their original definition chain', () => {
@@ -114,11 +119,11 @@ test('named programs keep lazy controls, callbacks, symbols and their original d
   Object.freeze(entry)
   const root = nativeDeclarations(ctx, { getAll: () => [entry] }, fields)
   const [program] = root.getAll(full)
-  assert.equal(Object.getPrototypeOf(program), proto)
+  assert.equal(program.presentCall, proto.presentCall)
   assert.equal(program.origin, entry)
   assert.equal(program.origin.origin, entry.origin)
   for (const property of ['host', 'execute', 'presentResult', 'resolveHost', 'timeoutMs', key]) {
-    assert.deepEqual(Object.getOwnPropertyDescriptor(program, property), Object.getOwnPropertyDescriptor(entry, property))
+    assert.equal(program[property], entry[property])
   }
   assert.deepEqual(program.parameters.properties, { code: {} })
   timeout = true
