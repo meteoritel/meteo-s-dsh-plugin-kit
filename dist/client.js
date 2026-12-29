@@ -174,7 +174,7 @@
   color: var(--dsw-alias-bg-base);
   font-weight: 500;
 }
-.meteo-persona .mpe-backdrop {
+.meteo-persona.mpe-backdrop {
   align-items: center;
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 30%, transparent);
   display: flex;
