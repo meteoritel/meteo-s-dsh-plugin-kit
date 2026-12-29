@@ -93,7 +93,9 @@ function document(raw) {
 }
 
 export function requirePlan(doc) {
-  if (planTitle(doc.content) === null) throw new PlanError('invalid', 'Start the plan with a non-empty # heading')
+  if (planTitle(doc.content) === null) {
+    throw new PlanError('invalid', 'Start line 1 of the plan with a non-empty # <Title> heading (no leading frontmatter)')
+  }
 }
 
 export function isValidPlan(doc) {
@@ -101,7 +103,9 @@ export function isValidPlan(doc) {
 }
 
 export function checkRevision(doc, expected) {
-  if (doc.revision !== expected) throw new PlanError('stale', `Plan changed. Read revision ${doc.revision} before retrying.`)
+  if (doc.revision !== expected) {
+    throw new PlanError('stale', `Plan changed. Call plan_file_read to inspect revision ${doc.revision} before retrying.`)
+  }
 }
 
 async function cacheMetadata(files, doc, lastUpdatedBy) {

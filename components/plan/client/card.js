@@ -1,3 +1,4 @@
+import { planById } from '../protocol.js'
 import { createPlanStore } from './plan-store.js'
 import { createViewer } from './viewer.js'
 import { styles } from './styles.js'
@@ -52,12 +53,12 @@ export function installPlan(ctx, React) {
       messages.map((message, index) => h('p', { key: index }, message)))
   }
 
-  function EntryCard({ sessionId, view, t, open }) {
-    const plan = usePlan(sessionId, view)
-    const { saved, sending } = plan
-    const phase = saved?.phase ?? view.phase
-    if (view.phase !== 'pending_approval' || phase !== 'pending_approval' || saved?.queued || sending) return null
-    const title = saved?.title || view.title
+  function PendingCard({ sessionId, view, t, open }) {
+    const { saved } = usePlan(sessionId, view)
+    return h(EntryCard, { title: saved?.title || view.title, t, open })
+  }
+
+  function EntryCard({ title, t, open }) {
     return h(React.Fragment, null,
       h('style', null, styles),
       h('button', { type: 'button', className: 'meteo-plan mp-entry', 'aria-label': `${t('openPlan')}: ${title}`,
@@ -160,21 +161,25 @@ export function installPlan(ctx, React) {
     sidebar.slots.inject('conversation.chat.turnTail', () => sidebar.slots.register({
       name: 'conversation.chat.turnTail', id, locale,
     }, function TurnTail({ turn: turnLocation, sessionId, useProjection, useAccess, t }) {
-      const view = useProjection('meteoPlanFile')
+      const current = useProjection('meteoPlanFile')
       const writable = useAccess('session/prompt')
-      if (!view?.planId || !writable || view.phase !== 'pending_approval' || view.queued || view.turn !== turnLocation.turn) return null
+      if (!current || !writable) return null
+      const view = current.turn === turnLocation.turn ? current : current.previous[turnLocation.turn]
+      if (!view?.planId || !['pending_approval', 'approved_executing', 'execution_ended'].includes(view.phase)) return null
       const open = () => sidebar.sidebarRight.openContent(kind, {
         sessionId, planId: view.planId,
       }, { key: `${sessionId}/${view.planId}` })
-      return h(EntryCard, { sessionId, view, t, open, key: view.planId })
+      if (view.phase === 'pending_approval') return h(PendingCard, { sessionId, view, t, open, key: view.planId })
+      return h(EntryCard, { title: view.title, t, open, key: view.planId })
     }))
     sidebar.slots.inject('sidebar.right.pane.tab', () => sidebar.slots.register({
       name: 'sidebar.right.pane.tab', key: id, locale,
     }, function Tab({ sessionId, useTabInfo, useProjection, useAccess, inputActions, t }) {
       const { params } = useTabInfo().tab.navigation
-      const view = useProjection('meteoPlanFile')
+      const current = useProjection('meteoPlanFile')
       const writable = useAccess('session/prompt')
-      if (!view?.planId || !writable || params?.sessionId !== sessionId || params.planId !== view.planId) {
+      const view = current && params?.sessionId === sessionId && planById(current, params.planId)
+      if (!writable || !view?.planId) {
         return h('p', { className: 'meteo-plan mp-placeholder' }, t('expired'))
       }
       return h(TabBody, { sessionId, view, t, inputActions, key: view.planId })

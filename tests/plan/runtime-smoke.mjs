@@ -153,13 +153,19 @@ async function run(presetName) {
     const controller = preset.ctx.get('planMode')
     const tools = ctx.get('tools')
     const registered = name => tools.getRegistration(name, agent)
-    const policy = async () => (await ctx.get('systemPrompt').assemble({ session, scope: scopeOf(agent.ctx), agent }))
-      .sections.find(section => section.name === 'plan:policy')?.text ?? ''
+    const section = async name => (await ctx.get('systemPrompt').assemble({ session, scope: scopeOf(agent.ctx), agent }))
+      .sections.find(item => item.name === name)?.text ?? ''
+    const policy = () => section('plan:policy')
+    const status = () => section('plan:status')
+    const initialEnhanced = preset.ctx.plugin(meteo, { mode: 'enhanced' })
+    await initialEnhanced
+    assert.equal(await policy(), '')
+    assert.equal(await status(), '')
+    await initialEnhanced.dispose()
     controller.set(agent, true)
     const native = preset.ctx.plugin(meteo, { mode: 'native' })
     await native
     assert.match(await policy(), /exit_plan_mode/)
-    assert.ok(registered('exit_plan_mode'))
     assert.equal(registered('plan_file_write'), undefined)
     ctx.on('user-questions/request', ({ questions }) => ({ answers: [{ id: questions[0].id, selected: ['Keep planning'] }] }))
     start()
@@ -167,8 +173,10 @@ async function run(presetName) {
     await native.dispose()
     const plugin = preset.ctx.plugin(meteo, { mode: 'enhanced' })
     await plugin
-    assert.doesNotMatch(await policy(), /exit_plan_mode/)
-    assert.match(await policy(), /plan_file_submit/)
+    const activePolicy = await policy()
+    assert.doesNotMatch(activePolicy, /exit_plan_mode/)
+    assert.match(activePolicy, /plan_file_submit/)
+    assert.match(await status(), /Plan mode is active/)
     assert.equal(registered('exit_plan_mode'), undefined)
     assert.ok(registered('plan_file_write'))
     await boundary()
@@ -189,12 +197,15 @@ async function run(presetName) {
     rejectExit = true
     end()
     assert.equal(replay().view.exitReady, true)
+    assert.equal(await policy(), activePolicy)
+    assert.match(await status(), /waiting to leave plan mode/)
     rejectExit = false
     await request('retryExit')
     assert.equal(controller.get(agent).active, false)
     assert.equal(replay().view.phase, 'pending_approval')
     assert.equal(registered('plan_file_edit'), undefined)
-    assert.equal(await policy(), '')
+    assert.equal(await policy(), activePolicy)
+    assert.match(await status(), /Plan mode is inactive/)
     assert.equal(wakes, 0)
     assert.ok(!(await boundary()).messages.some(item => item.source.kind === 'meteo-plan'))
     assert.equal((await request('snapshot', {}, 'guest')).error, 'denied')
@@ -216,6 +227,8 @@ async function run(presetName) {
     start()
     for (const message of (await boundary()).messages) session.append('user/message', message)
     assert.equal(replay().view.phase, 'revision_requested')
+    assert.equal(await policy(), activePolicy)
+    assert.match(await status(), /Plan mode is active/)
     assert.equal(replay().history[0].comments[0].body, 'clarify')
     const updated = await execute('plan_file_edit', { baseRevision: snapshot.revision, edits: [{ oldText: 'alpha', newText: 'delta' }] })
     assert.equal(updated.value.planId, planId)
@@ -286,6 +299,13 @@ async function run(presetName) {
     const cycle = (await request('snapshot')).result
     assert.equal(cycle.content, '# Cycle\nalpha gamma')
     assert.equal(cycle.version, 0)
+    const previous = (await request('snapshot', { planId })).result
+    assert.equal(previous.phase, 'execution_ended')
+    assert.equal(previous.content, '# External\nnew')
+    assert.equal(previous.history.at(-1).decision, 'approve')
+    assert.equal((await request('save', { ...save, planId })).error, 'expired')
+    assert.equal((await request('approve', { ...action, planId })).error, 'expired')
+    assert.equal((await request('snapshot', { planId: crypto.randomUUID() })).error, 'expired')
 
     const attachment = { role: 'user', source: { kind: 'user' }, content: [{ type: 'image', data: 'AA==' }] }
     const noticeOnly = { id: 'notice', role: 'user', source: { kind: 'plan-mode', form: 'notice', summary: 'switch' },
@@ -342,13 +362,21 @@ async function run(presetName) {
     const approvalNotice = raceAccepted.messages.find(message => message.source.kind === 'meteo-plan')
     assert.ok(approvalNotice)
     assert.ok(raceAccepted.messages.indexOf(approvalNotice) < raceAccepted.messages.indexOf(plain))
-    const packet = JSON.parse(approvalNotice.content[0].text)
+    const packet = approvalNotice.source.decision
+    assert.equal(approvalNotice.source.summary, 'Plan approved for execution (implicit)')
     assert.equal(packet.decision, 'approve')
     assert.equal(packet.implicit, true)
     assert.equal(packet.comments.length, 1)
     assert.equal(packet.comments[0].status, 'orphan')
     assert.equal(packet.comments[0].quote, 'gamma')
     assert.equal(packet.instruction, 'follow')
+    const renderedNotice = approvalNotice.content[0].text
+    assert.throws(() => JSON.parse(renderedNotice))
+    assert.match(renderedNotice, /^\[Plan Review: Approved \(Implicit\)\]/)
+    assert.match(renderedNotice, /\[anchor lost\]\n<plan-quote>\ngamma\n<\/plan-quote>\nComment: keep this/)
+    assert.match(renderedNotice, /Overall feedback:\nfollow/)
+    assert.ok(!renderedNotice.includes(packet.requestId))
+    assert.ok(!renderedNotice.includes(packet.planId))
     const raced = await request('approve', { revision: orphan.revision, expectedVersion: orphan.version,
       requestId: crypto.randomUUID() })
     assert.equal(raced.error, 'busy')

@@ -30,12 +30,12 @@ const outerResult = (error = false) => toolResult('root', undefined, { error, me
 const mode = active => ({ type: 'plan/mode', data: { active } })
 const turnEnd = (kind = 'completed') => ({ type: 'turn/end', data: { turn: 1, reason: { kind } } })
 const packet = (decision, overrides = {}) => ({
-  type: 'plan-file-decision', requestId: crypto.randomUUID(), planId, revision: rev(2), version: 0,
-  decision, directive: 'directive', implicit: false, comments: [], instruction: '', ...overrides,
+  requestId: crypto.randomUUID(), planId, revision: rev(2), version: 0,
+  title: 'Plan', decision, implicit: false, comments: [], instruction: '', ...overrides,
 })
-const decisionMessage = (id, value) => ({
-  id, role: 'user', source: { kind: 'meteo-plan', form: 'notice', summary: 'decision' },
-  content: [{ type: 'text', text: JSON.stringify(value) }],
+const decisionMessage = (id, value, text = '[Plan Review: Notice]') => ({
+  id, role: 'user', source: { kind: 'meteo-plan', form: 'notice', summary: 'decision', decision: value },
+  content: [{ type: 'text', text }],
 })
 const insert = (message, { target = 'next-step', start = 0, inserted = [message], removedCount, outcome } = {}) => ({
   type: 'agent/inbox/spliced',
@@ -57,7 +57,7 @@ function replay(events, { roundTrip = true } = {}) {
     }
   }
   const view = projection.wire.viewSchema.parse(projection.wire.view(state))
-  assert.doesNotMatch(JSON.stringify(view), /directive|history|queueAt|queuedAt|comments|instruction/)
+  assert.doesNotMatch(JSON.stringify(view), /entered|directive|history|queueAt|queuedAt|comments|instruction/)
   return { state, view }
 }
 
@@ -81,7 +81,7 @@ test('state and wire round-trip through JSON at every prefix without leaking int
     const parsed = projection.stateSchema.parse(JSON.parse(JSON.stringify(state)))
     assert.deepEqual(parsed, state)
     const wire = projection.wire.viewSchema.parse(projection.wire.view(parsed))
-    assert.deepEqual(Object.keys(wire).sort(), ['exitReady', 'phase', 'planId', 'queued', 'revision', 'submitted', 'title', 'turn'])
+    assert.deepEqual(Object.keys(wire).sort(), ['exitReady', 'phase', 'planId', 'previous', 'queued', 'revision', 'submitted', 'title', 'turn'])
   }
   assert.equal(state.view.queued, state.queue.requestId)
 })
@@ -235,7 +235,7 @@ test('ordinary messages shift queue positions, while cancellation and unadmitted
 })
 
 test('explicit approval queues while pending and requires a matching admission', () => {
-  const approve = decisionMessage('approve-1', packet('approve', { revision: rev(2) }))
+  const approve = decisionMessage('approve-1', packet('approve', { revision: rev(2), title: 'Approved title' }))
   const { state } = pending([insert(approve)])
   assert.equal(state.view.phase, 'pending_approval')
   assert.equal(state.view.queued, state.queue.requestId)
@@ -243,10 +243,13 @@ test('explicit approval queues while pending and requires a matching admission',
   assert.equal(claimed.view.phase, 'pending_approval')
   const admitted = projection.apply(claimed, { ...admit(approve), seq: 31 })
   assert.equal(admitted.view.phase, 'approved_executing')
+  assert.equal(admitted.view.title, 'Approved title')
+  assert.equal(admitted.view.turn, 1)
   assert.equal(admitted.view.queued, null)
   assert.equal(admitted.history.length, 1)
   const ended = projection.apply(admitted, { ...turnEnd('error'), seq: 32 })
   assert.equal(ended.view.phase, 'execution_ended')
+  assert.equal(ended.view.turn, 1)
 
   const wrong = decisionMessage('approve-2', packet('approve', { requestId: crypto.randomUUID(), revision: rev(2) }))
   const mismatch = replay([...pendingEvents(), insert(approve), admit(wrong)])
@@ -269,39 +272,54 @@ test('implicit approval admits only a pending approving notice without a queued 
 
 test('manual mode changes withdraw or resume the same plan and a pinned plan starts a fresh cycle', () => {
   const created = pendingEvents()
-  let { view } = replay(created)
+  const initialState = projection.init({ id: sessionId, agentPreset: 'standard' })
+  assert.equal(initialState.entered, false)
+  let { state: enteredState, view } = replay(created)
+  assert.equal(enteredState.entered, true)
   assert.equal(view.phase, 'pending_approval')
-  ;({ view } = replay([...created, mode(true)]))
+  ;({ state: enteredState, view } = replay([...created, mode(true)]))
+  assert.equal(enteredState.entered, true)
   assert.equal(view.phase, 'drafting')
+  assert.deepEqual(view.previous, {})
   assert.equal(view.planId, planId)
   assert.equal(view.revision, rev(2))
   assert.equal(view.turn, null)
-  ;({ view } = replay([...created, mode(true), mode(false)]))
+  ;({ state: enteredState, view } = replay([...created, mode(true), mode(false)]))
+  assert.equal(enteredState.entered, true)
   assert.equal(view.phase, 'withdrawn')
   assert.equal(view.planId, planId)
   ;({ view } = replay([...created, mode(true), mode(false), mode(true)]))
   assert.equal(view.phase, 'drafting')
   assert.equal(view.planId, planId)
   const approved = decisionMessage('a', packet('approve', { revision: rev(2), implicit: true }))
-  ;({ view } = replay([...created, admit(approved), turnEnd()]))
+  ;({ state: enteredState, view } = replay([...created, admit(approved), turnEnd()]))
+  assert.equal(enteredState.entered, true)
   assert.equal(view.phase, 'execution_ended')
   const next = replay([...created, admit(approved), turnEnd(), mode(true)])
+  assert.equal(next.state.entered, true)
   assert.equal(next.view.phase, 'drafting')
   assert.equal(next.view.planId, null)
   assert.equal(next.view.revision, null)
   assert.equal(next.state.history.length, 0)
+  assert.equal(next.view.previous[1].planId, planId)
+  assert.equal(next.view.previous[1].phase, 'execution_ended')
+  assert.equal(next.view.previous[1].title, 'Plan')
+  assert.equal(next.view.previous[1].revision, rev(2))
+  assert.equal(next.state.previousReviews[planId].history.length, 1)
 })
 
 test('malformed or spoofed decision notices are ignored', () => {
   const base = pendingEvents()
   const valid = packet('approve')
   for (const message of [
-    { ...decisionMessage('m', valid), source: { kind: 'user' } },
+    { ...decisionMessage('m', valid), source: { kind: 'user', form: 'notice', summary: 'x', decision: valid } },
+    { ...decisionMessage('m', valid), source: { kind: 'meteo-plan', form: 'snapshot', summary: 'x', decision: valid } },
+    { ...decisionMessage('m', valid), source: { kind: 'meteo-plan', form: 'notice', summary: 'x' } },
     { ...decisionMessage('m', valid), content: [] },
-    { ...decisionMessage('m', valid), content: [{ type: 'text', text: '{' }] },
+    decisionMessage('m', valid, '   '),
     decisionMessage('m', { ...valid, decision: 'dismiss' }),
     decisionMessage('m', { ...valid, requestId: 'not-a-uuid' }),
-    decisionMessage('m', { ...valid, directive: 7 }),
+    decisionMessage('m', { ...valid, title: 7 }),
     decisionMessage('m', { ...valid, extra: true }),
   ]) {
     assert.equal(replay([...base, insert(message)]).view.queued, null)

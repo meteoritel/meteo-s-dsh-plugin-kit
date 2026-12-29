@@ -1,18 +1,21 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { PlanError, checkRevision, isValidPlan, pinPlan, planFiles, readPin, readPlan, requirePlan, withPlanLock } from './artifacts.js'
+import { PlanError, checkRevision, copyInheritedPlan, isValidPlan, pinPlan, planFiles, readPin, readPlan, requirePlan, withPlanLock } from './artifacts.js'
 import { readComments, saveComments } from './comments.js'
-import { decisionPacket } from './prompt.js'
-import { DECISION_SOURCE } from './protocol.js'
+import { createDecisionRecord, renderDecisionNotice } from './prompt.js'
+import { DECISION_SOURCE, planById } from './protocol.js'
 import { pinned } from './projection.js'
 
 export const actionsByAgent = new WeakMap()
 
-function notice(packet) {
-  const summary = packet.decision === 'approve' ? 'Plan approved for execution' : 'Plan revision requested'
+function notice(decision, doc, feedback, requestId, implicit) {
+  const record = createDecisionRecord(decision, doc, feedback, requestId, implicit)
+  const summary = decision === 'approve'
+    ? (implicit ? 'Plan approved for execution (implicit)' : 'Plan approved for execution')
+    : 'Plan revision requested'
   return createUserMessage({
-    source: { kind: DECISION_SOURCE, form: 'notice', summary },
-    content: [{ type: 'text', text: JSON.stringify(packet) }],
+    source: { kind: DECISION_SOURCE, form: 'notice', summary, decision: record },
+    content: [{ type: 'text', text: renderDecisionNotice(record) }],
   })
 }
 
@@ -20,8 +23,14 @@ function pending(state) {
   return state.view.phase === 'pending_approval' && !state.active && !state.queue
 }
 
-async function snapshot(files, state) {
-  const { view, history } = state
+async function snapshot(session, state, planId) {
+  const view = planById(state.view, planId)
+  if (!view) throw new PlanError('expired', 'Plan does not belong to this session')
+  const isCurrent = state.view.planId === planId
+  const { owner, history } = isCurrent ? state : state.previousReviews[planId]
+  if (!isCurrent) await copyInheritedPlan(session, { owner, view })
+
+  const files = planFiles(session.id, planId)
   let doc
   let diverged = false
   if (pinned(view)) {
@@ -38,7 +47,8 @@ async function snapshot(files, state) {
   const feedback = pinned(view) || view.phase === 'revision_requested'
     ? last : await readComments(files, doc, last?.version ?? -1)
   const { version, comments, instruction } = feedback
-  return { ...view, ...doc, path: files.path, diverged, history, version, comments, instruction,
+  const { phase, queued, submitted, exitReady, turn } = view
+  return { planId, phase, queued, submitted, exitReady, turn, ...doc, path: files.path, diverged, history, version, comments, instruction,
     valid: isValidPlan(doc) }
 }
 
@@ -52,19 +62,18 @@ export function createActions(ctx, stateOf) {
     return withPlanLock(agent.id, async () => {
       if (ctx.agents.get(agent.id) !== agent) throw new PlanError('expired', 'Session closed')
       const state = stateOf(agent)
-      const { view, history, queue } = state
-      if (view.planId !== request.planId) throw new PlanError('expired', 'Plan is no longer current')
-      const files = planFiles(agent.id, view.planId)
       if (request.action === 'snapshot') {
-        const doc = await snapshot(files, state)
+        const doc = await snapshot(agent.session, state, request.planId)
         const known = request.known
         if (known && !doc.diverged && !doc.exitReady && doc.revision === known.revision && doc.version === known.version &&
             doc.phase === known.phase && doc.queued === known.queued) return null
         return doc
       }
+      const { view, history, queue } = state
+      if (view.planId !== request.planId) throw new PlanError('expired', 'Plan is no longer current')
       if (request.action === 'retryExit') {
         exitAtIdle(agent)
-        return snapshot(files, stateOf(agent))
+        return snapshot(agent.session, stateOf(agent), request.planId)
       }
       if (request.requestId) {
         const accepted = history.find(item => item.requestId === request.requestId) ?? queue
@@ -73,6 +82,7 @@ export function createActions(ctx, stateOf) {
         }
       }
       if (!pending(state) || agent.status !== 'idle') throw new PlanError('busy', 'Review is no longer idle')
+      const files = planFiles(agent.id, view.planId)
       const doc = await readPlan(files)
       checkRevision(doc, request.revision)
       const feedback = await readComments(files, doc, history.at(-1)?.version ?? -1)
@@ -86,8 +96,7 @@ export function createActions(ctx, stateOf) {
       requirePlan(doc)
       if (feedback.comments.some(item => item.status === 'orphan')) throw new PlanError('orphan', 'Resolve orphaned comments')
       if (request.action === 'approve') await pinPlan(files, doc)
-      const packet = decisionPacket(request.action, doc, feedback, request.requestId, false)
-      const message = notice(packet)
+      const message = notice(request.action, doc, feedback, request.requestId, false)
       checkRevision(await readPlan(files), request.revision)
       if (!pending(stateOf(agent)) || agent.status !== 'idle' || ctx.agents.get(agent.id) !== agent) {
         throw new PlanError('busy', 'Session changed during review')
@@ -114,14 +123,14 @@ export function createActions(ctx, stateOf) {
       const state = stateOf(agent)
       if (!pending(state) || signal.aborted || ctx.agents.get(agent.id) !== agent) return decision
       const files = planFiles(agent.id, state.view.planId)
-      let packet
+      let message
       try {
         const doc = await readPlan(files)
         requirePlan(doc)
         const feedback = await readComments(files, doc, state.history.at(-1)?.version ?? -1)
         if (signal.aborted || !pending(stateOf(agent)) || ctx.agents.get(agent.id) !== agent) return decision
         await pinPlan(files, doc)
-        packet = decisionPacket('approve', doc, feedback, randomUUID(), true)
+        message = notice('approve', doc, feedback, randomUUID(), true)
       } catch (error) {
         ctx.logger.warn('Implicit plan approval blocked: %s', error.message)
         return decision
@@ -129,7 +138,7 @@ export function createActions(ctx, stateOf) {
       if (signal.aborted || !pending(stateOf(agent)) || ctx.agents.get(agent.id) !== agent ||
           ctx.planMode.get(agent).pending === true) return decision
       const messages = [...decision.messages]
-      messages.splice(index, 0, notice(packet))
+      messages.splice(index, 0, message)
       return { ...decision, messages }
     })
   }

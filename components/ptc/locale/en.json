@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "PTC tool fix",
-    "description": "Fixes incompatible tool schemas, adds literal search to grep in PTC, and hides run_code escalation parameters in full-access sessions."
+    "title": "Tool schemas and PTC fixes",
+    "description": "Hides escalation parameters for native tools in Standard and Creator modes and for PTC run_code in full-access sessions. Fixes incompatible schemas and adds literal search to PTC grep."
   }
 }

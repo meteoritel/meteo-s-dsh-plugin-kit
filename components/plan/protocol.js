@@ -1,6 +1,11 @@
 export const PLAN_API = '/meteo-plan/api/file'
 export const DECISION_SOURCE = 'meteo-plan'
 
+export function planById(current, planId) {
+  if (current.planId === planId) return current
+  return Object.values(current.previous).find(plan => plan.planId === planId)
+}
+
 export function normalizePlan(raw) {
   return raw.replace(/\r\n?/g, '\n')
 }

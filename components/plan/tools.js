@@ -6,23 +6,44 @@ import { initializeComments } from './comments.js'
 import { isDraft, pinned } from './projection.js'
 
 const text = { type: 'string', required: true }
+const stringField = description => ({ type: 'string', required: true, description })
 const definitions = {
   plan_file_read: {
-    description: 'Read the current draft or the immutable approved plan, with its revision.', parameters: {},
+    description: 'Read the Host-managed plan file and its current SHA-256 revision (latest disk draft during planning/revision, or the immutable pinned snapshot during execution). Takes no path.',
+    parameters: {},
   },
   plan_file_write: {
-    description: 'Create or fully replace the current plan (UTF-8, up to 256 KiB). Do not edit concurrently.',
-    parameters: { content: text, expectedRevision: { required: true, oneOf: [{ type: 'null' }, { type: 'string' }],
-      description: 'null only for creation; otherwise the latest revision.' } },
+    description: 'Create or wholesale-replace the Host-managed plan file (UTF-8, up to 256 KiB; must start on line 1 with # <Title> and no frontmatter). Call sequentially, never concurrently.',
+    parameters: {
+      content: stringField('Complete Markdown plan starting on line 1 with # <Title>.'),
+      expectedRevision: {
+        required: true, oneOf: [{ type: 'null' }, { type: 'string' }],
+        description: 'null only when creating a new plan cycle; otherwise the latest revision from plan_file_read/write/edit.',
+      },
+    },
   },
   plan_file_edit: {
-    description: 'Apply non-overlapping replacements atomically. Each oldText must occur exactly once in the base plan.',
-    parameters: { baseRevision: text, edits: { type: 'array', required: true,
-      items: { type: 'object', additionalProperties: false, properties: { oldText: text, newText: text } } } },
+    description: 'Apply one or more non-overlapping exact replacements atomically to the Host-managed plan file. Preferred for revisions to preserve unrelated user edits. Batch edits in one call; never call concurrently.',
+    parameters: {
+      baseRevision: stringField('Latest SHA-256 revision from plan_file_read/write/edit.'),
+      edits: {
+        type: 'array', required: true,
+        description: 'Non-overlapping exact replacements applied atomically against baseRevision.',
+        items: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            oldText: stringField('Exact text occurring once in baseRevision.'),
+            newText: stringField('Replacement text (empty string deletes oldText).'),
+          },
+        },
+      },
+    },
   },
   plan_file_submit: {
-    description: 'Submit a complete Markdown plan starting with # Title. Ends this turn without approval. Call last.',
-    parameters: { revision: text },
+    description: 'Seal the current disk revision (starting with # <Title>) for user review and end this turn immediately without approval. Native mode: only and final tool call. PTC: final tool call before exiting cleanly.',
+    parameters: {
+      revision: stringField('Latest SHA-256 revision matching the current plan file.'),
+    },
   },
 }
 
@@ -61,7 +82,7 @@ export function installTools(ctx, stateOf) {
       let doc
       let files
       if (name === 'plan_file_read') {
-        if (!planId) throw new PlanError('missing', 'No plan. Create one with expectedRevision: null.')
+        if (!planId) throw new PlanError('missing', 'No plan exists yet for this cycle. Create one with plan_file_write using expectedRevision: null.')
         files = planFiles(agent.id, planId)
         if (pinned(view)) doc = await readPin(files, view.revision)
         else {
@@ -73,7 +94,9 @@ export function installTools(ctx, stateOf) {
 
       assertDraft(agent, signal)
       if (!planId) {
-        if (name !== 'plan_file_write' || args.expectedRevision !== null) throw new PlanError('missing', 'Create a plan first')
+        if (name !== 'plan_file_write' || args.expectedRevision !== null) {
+          throw new PlanError('missing', 'No plan exists yet. Create one first with plan_file_write using expectedRevision: null.')
+        }
         files = planFiles(agent.id, randomUUID())
         doc = await createPlan(files, args.content, initializeComments)
         creating.set(agent, files.planId)
@@ -122,7 +145,7 @@ export function installTools(ctx, stateOf) {
   }
   ctx.tools.include(registry)
   ctx.tools.guard(({ agent }) => {
-    if (sealed.has(agent)) return 'Plan submitted. No further calls are permitted in this step.'
+    if (sealed.has(agent)) return 'Plan already submitted. Do not call further tools in this step.'
   })
   ctx.on('session/event', (session, event) => {
     if (!['plan/mode', 'turn/end', 'command/done', 'step/end', 'user/message'].includes(event.type)) return

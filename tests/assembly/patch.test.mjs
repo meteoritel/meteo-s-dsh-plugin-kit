@@ -64,8 +64,13 @@ assert(count(/section: \*plan-mode-instructions/g) === 2, 'patch must reuse plan
 expectLeafCount('meteo-plan', 3)
 expectLeafCount('meteo-plan-api', 1)
 expectLeafCount('plan-mode', 3)
+expectLeafCount('meteo-native-registry', 2)
+assert(count(/name: dsh-meteo-plugin-kit\/native\/registry$/gm) === 2, 'native roots must remain preset-local')
 for (const id of ['standard', 'ptc', 'cordis', 'minimal']) {
   const preset = norm.split(`- id: preset-${id}\n`)[1].split(/^-/m)[0]
+  const nativeRoot = /^      - id: meteo-native-registry\n        name: dsh-meteo-plugin-kit\/native\/registry$/m
+  assert(nativeRoot.test(preset) === (id === 'standard' || id === 'cordis'), `${id}: unexpected native registry placement`)
+  assert(!preset.includes('@deepseek-ai/dsh-tool-registry-native'), `${id}: duplicate native root`)
   if (id === 'minimal') {
     assert(!preset.includes('meteo-plan'), 'minimal must not take over review')
     continue

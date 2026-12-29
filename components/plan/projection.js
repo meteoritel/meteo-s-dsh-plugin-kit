@@ -7,17 +7,19 @@ const receipt = z.strictObject({
   operation: z.enum(['plan_file_write', 'plan_file_edit', 'plan_file_submit']),
 })
 const decisionSchema = feedbackSchema.extend({
-  type: z.literal('plan-file-decision'), decision: z.enum(['approve', 'revise']),
+  decision: z.enum(['approve', 'revise']),
   requestId: z.uuidv4(), planId: z.uuidv4(), revision: revisionSchema, version: z.int().nonnegative(),
-  directive: z.string(), implicit: z.boolean(),
+  title: z.string(), implicit: z.boolean(),
 })
-const viewSchema = z.strictObject({
+const planSchema = z.strictObject({
   phase: z.enum(['drafting', 'pending_approval', 'revision_requested', 'approved_executing', 'execution_ended', 'withdrawn']),
   planId: z.uuidv4().nullable(), title: z.string(), revision: revisionSchema.nullable(),
   queued: z.uuidv4().nullable(), submitted: z.boolean(), exitReady: z.boolean(), turn: z.int().nonnegative().nullable(),
 })
+const viewSchema = planSchema.extend({ previous: z.record(z.string(), planSchema) })
 const stateSchema = z.strictObject({
-  active: z.boolean(), owner: z.string().nullable(), view: viewSchema,
+  active: z.boolean(), entered: z.boolean(), owner: z.string().nullable(), view: viewSchema,
+  previousReviews: z.record(z.uuidv4(), z.strictObject({ owner: z.string(), history: z.array(decisionSchema) })),
   outer: z.string().nullable(), calls: z.array(z.strictObject({ id: z.string(), name: z.string() })),
   queue: decisionSchema.nullable(), queuedAt: z.strictObject({
     target: z.enum(['next-step', 'next-turn']), index: z.int().nonnegative(),
@@ -26,8 +28,10 @@ const stateSchema = z.strictObject({
 
 function initial() {
   return {
-    active: false, owner: null, outer: null, calls: [], queue: null, queuedAt: null, history: [],
-    view: { phase: 'withdrawn', planId: null, title: '', revision: null, queued: null, submitted: false, exitReady: false, turn: null },
+    active: false, entered: false, owner: null, outer: null, calls: [], queue: null, queuedAt: null, history: [],
+    previousReviews: {},
+    view: { phase: 'withdrawn', planId: null, title: '', revision: null, queued: null,
+      submitted: false, exitReady: false, turn: null, previous: {} },
   }
 }
 
@@ -45,9 +49,19 @@ export function pinned(view) {
 
 function changeMode(state, active) {
   if (active === state.active) return state
+  if (active && pinned(state.view)) {
+    const { previous, ...plan } = state.view
+    const review = { owner: state.owner, history: state.history }
+    const next = initial()
+    next.active = true
+    next.entered = true
+    next.view.phase = 'drafting'
+    next.view.previous = { ...previous, [plan.turn]: { ...plan, phase: 'execution_ended' } }
+    next.previousReviews = { ...state.previousReviews, [plan.planId]: review }
+    return next
+  }
   if (active) {
-    const cycle = pinned(state.view) ? initial() : state
-    return update({ ...cycle, active }, { phase: 'drafting', submitted: false, exitReady: false, turn: null })
+    return update({ ...state, active, entered: true }, { phase: 'drafting', submitted: false, exitReady: false, turn: null })
   }
   const phase = state.view.exitReady ? 'pending_approval' : 'withdrawn'
   return update({ ...state, active, outer: null }, { phase, submitted: false, exitReady: false })
@@ -75,16 +89,11 @@ function resultOf(state, event) {
 }
 
 export function parseDecision(message) {
-  if (message.source.kind !== DECISION_SOURCE || message.source.form !== 'notice' || message.content.length !== 1) return null
+  if (message.source?.kind !== DECISION_SOURCE || message.source.form !== 'notice') return null
+  if (!Array.isArray(message.content) || message.content.length !== 1) return null
   const [block] = message.content
-  if (block.type !== 'text') return null
-  let packet
-  try {
-    packet = JSON.parse(block.text)
-  } catch {
-    return null
-  }
-  const parsed = decisionSchema.safeParse(packet)
+  if (block?.type !== 'text' || !block.text.trim()) return null
+  const parsed = decisionSchema.safeParse(message.source.decision)
   return parsed.success ? parsed.data : null
 }
 
@@ -111,12 +120,13 @@ function track(state, message, admitted, placement = null) {
     return state
   }
   return update({ ...state, queue: null, queuedAt: null, history: [...state.history, packet] }, {
-    phase: approving ? 'approved_executing' : 'revision_requested', revision: packet.revision, queued: null,
+    phase: approving ? 'approved_executing' : 'revision_requested',
+    title: packet.title, revision: packet.revision, queued: null,
   })
 }
 
 export const projection = {
-  key: 'meteoPlanFile', stateVersion: 3, stateSchema, init: initial,
+  key: 'meteoPlanFile', stateVersion: 5, stateSchema, init: initial,
   apply(state, event) {
     const { type, data } = event
     switch (type) {

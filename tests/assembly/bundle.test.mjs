@@ -23,6 +23,8 @@ test('manifest keeps one package with explicit component entries', () => {
     './plan/api': './components/plan/http.js',
     './plan/api/locale/*.json': './components/plan/locale/*.json',
     './plan/locale/*.json': './components/plan/locale/*.json',
+    './native/registry': './components/ptc/native-registry.js',
+    './native/registry/locale/*.json': './components/ptc/locale/*.json',
     './ptc': './components/ptc/index.js',
     './ptc/registry': './components/ptc/registry.js',
     './ptc/search': './components/ptc/search.js',
@@ -44,7 +46,7 @@ test('manifest keeps one package with explicit component entries', () => {
   assert.equal(pkg.dsh.client.immediately, true)
   assert.deepEqual(pkg.dsh.client.inject, ['@deepseek-ai/dsh-client-ui-model-selection'])
   assert.ok(pkg.dependencies.zod)
-  for (const peer of ['dsh-llm', 'dsh-scope', 'dsh-tools']) {
+  for (const peer of ['dsh-llm', 'dsh-scope', 'dsh-tools', 'dsh-sandbox']) {
     assert.ok(pkg.peerDependencies[`@deepseek-ai/${peer}`])
   }
   for (const file of ['components/plan/*.js', 'components/plan/client/*.js', 'components/plan/locale/*.json', 'dist/client.js']) {
@@ -69,6 +71,8 @@ test('runtime modules pass syntax checks', () => {
     'components/bash/terminal.js',
     'components/bash/resolve.js',
     'components/ptc/index.js',
+    'components/ptc/native-registry.js',
+    'components/ptc/permissions.js',
     'components/ptc/schema.js',
     'components/ptc/registry.js',
     'components/ptc/run-code.js',
@@ -247,15 +251,15 @@ test('display metadata names each visible function in plain language', () => {
     zh: {
       'locale/zh.json': {
         title: 'meteo的插件库',
-        description: '为 DSH 增加 Coreutils Bash 终端、PTC 工具修复、会话人格提示词和可选的计划审阅。',
+        description: '为 DSH 提供 Coreutils Bash 终端、按会话权限调整的工具声明、PTC 工具修复、人格提示词和可选的计划审阅。',
       },
       'components/persona/locale/zh.json': {
         title: '人格提示词',
         description: '按会话开启、关闭或切换人格提示词，支持自定义 Markdown 人格。',
       },
       'components/ptc/locale/zh.json': {
-        title: 'PTC 工具修复',
-        description: '修复不兼容的工具参数格式，让 PTC 的 grep 支持字面量搜索，并在完全权限下隐藏 run_code 的提权参数。',
+        title: '工具声明与 PTC 修复',
+        description: '完全权限下隐藏标准和创造模式原生工具及 PTC 的 run_code 提权参数。修复不兼容的工具参数格式，支持 PTC 的 grep 字面量搜索。',
       },
       'components/bash/locale/zh.json': {
         title: 'Coreutils Bash 终端',
@@ -265,15 +269,15 @@ test('display metadata names each visible function in plain language', () => {
     en: {
       'locale/en.json': {
         title: 'meteo的插件库',
-        description: 'Adds a Coreutils Bash terminal, PTC tool fixes, persona prompts and optional plan reviews to DSH.',
+        description: 'Adds Coreutils Bash, session-aware tool schemas, PTC fixes, persona prompts and optional plan reviews to DSH.',
       },
       'components/persona/locale/en.json': {
         title: 'Persona prompts',
         description: 'Turns persona prompts on or off per session and switches between Markdown persona files.',
       },
       'components/ptc/locale/en.json': {
-        title: 'PTC tool fix',
-        description: 'Fixes incompatible tool schemas, adds literal search to grep in PTC, and hides run_code escalation parameters in full-access sessions.',
+        title: 'Tool schemas and PTC fixes',
+        description: 'Hides escalation parameters for native tools in Standard and Creator modes and for PTC run_code in full-access sessions. Fixes incompatible schemas and adds literal search to PTC grep.',
       },
       'components/bash/locale/en.json': {
         title: 'Coreutils Bash terminal',

@@ -2,14 +2,14 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-`dsh-meteo-plugin-kit` is a DeepSeek Harness (DSH) bundle for Coreutils Bash on Windows, PTC tool fixes, session persona prompts, and [Markdown plan file review](#plan-review). The components share one manifest and patch. Enhanced plan review is enabled by default in the `standard`, `cordis`, and `ptc` presets.
+`dsh-meteo-plugin-kit` is a DeepSeek Harness (DSH) bundle for Coreutils Bash on Windows, session-aware tool schemas, PTC fixes, session persona prompts, and [Markdown plan file review](#plan-review). The components share one manifest and patch. Enhanced plan review is enabled by default in the `standard`, `cordis`, and `ptc` presets.
 
 ## Architecture
 
 | Component | Responsibility | DSH entry |
 | --- | --- | --- |
 | Coreutils Bash terminal | Resolves Git Bash, MSYS2, and Microsoft Coreutils; provides a one-shot sandbox executor and a persistent terminal backend; injects Bash into supported presets while keeping official PowerShell available. | `dsh-meteo-plugin-kit/bash/executor`, `dsh-meteo-plugin-kit/bash/terminal` |
-| PTC tool fix | Normalizes external JSON Schema definitions so PTC argument types do not degrade to `unknown`. In the `ptc` preset, adapts the `run_code` declaration to session permissions and adds literal text search to `grep`. | `dsh-meteo-plugin-kit/ptc`, `dsh-meteo-plugin-kit/ptc/registry`, `dsh-meteo-plugin-kit/ptc/search` |
+| Tool schemas and PTC fixes | Adapts native tool and PTC `run_code` declarations to session permissions, normalizes external JSON Schema definitions, and adds literal text search to PTC `grep`. | `dsh-meteo-plugin-kit/native/registry`, `dsh-meteo-plugin-kit/ptc`, `dsh-meteo-plugin-kit/ptc/registry`, `dsh-meteo-plugin-kit/ptc/search` |
 | Persona prompts | Manages persona files, session settings, commands, system prompt overrides, and the model-menu pane. | `dsh-meteo-plugin-kit/persona` |
 | Plan file review | Saves a session plan as an editable Markdown file on the Host, with a transcript plan card, a right-side review tab, comments, and execution of a fixed approved snapshot. | `dsh-meteo-plugin-kit/plan`, `dsh-meteo-plugin-kit/plan/api` |
 
@@ -21,7 +21,7 @@ dsh-meteo-plugin-kit/
 ├── dist/client.js               built Web entry
 ├── components/
 │   ├── bash/                    executor, terminal backend, runtime resolution, and display text
-│   ├── ptc/                     schema normalization, program entry and search adapters, display text
+│   ├── ptc/                     native and PTC registries, session permissions, schema normalization and search
 │   ├── persona/                 Host, Client anchor, persona pane, and built-in persona
 │   └── plan/                    plan storage, session projection, action endpoint, review UI, and client state
 ├── tests/                       component behavior and assembly contracts
@@ -29,7 +29,7 @@ dsh-meteo-plugin-kit/
 └── scripts/                     runtime probes and development helpers
 ```
 
-`cordis.patch.yml` is the only assembly layer. Bash mounts in preset-local Shell isolation groups. Plan mounts after the native controller in each isolated `planning` group, while `meteo-plan-api` provides the authenticated action endpoint at the root. PTC schema normalization and Persona mount at the root. The `run_code` and search adapters mount only in the `ptc` preset.
+`cordis.patch.yml` is the only assembly layer. Bash mounts in preset-local Shell isolation groups. Plan mounts after the native controller in each isolated `planning` group, while `meteo-plan-api` provides the authenticated action endpoint at the root. Tool schema normalization and Persona mount at the root. `standard` and `cordis` each mount a native tool registry. Only `ptc` mounts the `run_code` and search adapters.
 
 Components do not import one another. Bash registers executors and tools through DSH, PTC adjusts definitions through the shared tool registry, Persona registers prompt sections on Agent scopes, and Plan works through session projections, the tool registry, the plan-mode controller, and an authenticated Web route. PTC may normalize a `bash` tool definition, but that data flows through the DSH registry rather than a module dependency.
 
@@ -52,7 +52,7 @@ Root `locale/*.json` files provide the bundle title and description. Module `loc
 ```
 
 - This is a Host preset setting, not a browser toggle. A preset override replaces the entire `config`. Preserve the other plugins, native controller, isolation group, and YAML anchors. Neither `minimal` nor `chat` mounts this component.
-- `mode: enhanced` keeps the native `plan-mode` controller for plan-mode events, commands, and idle exit, while the enhanced implementation overrides the `plan:policy` prompt, hides `exit_plan_mode`, and provides file tools, the `meteoPlanFile` session projection, the authenticated action endpoint, and the client card and sidebar tab. `mode: native` registers none of those enhanced capabilities and keeps the native `exit_plan_mode` single-question blocking review and native plan card. To revert, set `native`, apply the complete bundle configuration in DSH, and start a new session with the target preset to verify native review. Existing sessions keep their logs and sent feedback; native mode does not read enhanced plan files.
+- `mode: enhanced` keeps the native `plan-mode` controller for plan-mode events, commands, and idle exit, while the enhanced implementation overrides the `plan:policy` and `plan:status` prompts, hides `exit_plan_mode`, and provides file tools, the `meteoPlanFile` session projection, the authenticated action endpoint, and the client card and sidebar tab. `mode: native` registers none of those enhanced capabilities and keeps the native `exit_plan_mode` single-question blocking review and native plan card. To revert, set `native`, apply the complete bundle configuration in DSH, and start a new session with the target preset to verify native review. Existing sessions keep their logs and sent feedback; native mode does not read enhanced plan files.
 - `enhanced` hides the native exit tool through an Agent-scoped tool restriction and instructs the model to edit only through `plan_file_write` and `plan_file_edit`. General workspace file tools remain governed by DSH sandbox and permission rules; enhanced planning is not a global enforced read-only mode.
 
 ### Plan files, editing, and submission
@@ -64,7 +64,7 @@ Root `locale/*.json` files provide the bundle title and description. Module `loc
 
 ### Review, comments, and decisions
 
-1. During pending approval, an entry card appears at the end of the submitting turn in the same position and style as the host plan document card, showing the plan title, Plan · Markdown, and Open; it does not occupy the composer area. Open enters the right-side review tab, reusing the same tab if already open. The entry card disappears immediately after Execute or Request revision and reappears at the end of a later turn only when a revision is resubmitted. The card and tab share one client store. The tab shows the GFM preview (including GitHub Alerts) or a source view first; its top toolbar keeps only the view switch, review history, copy path, and refresh, and the fixed bottom bar places Request revision and Execute on the left. Previews reject unsafe link protocols; select any text, including multiple paragraphs, with the mouse and submit a comment from the floating composer. Clicking a bubble or highlighted text focuses its comment input.
+1. While approval is pending, a card at the end of the submitting turn shows the plan title, Plan · Markdown, and Open. Open enters the right-side review tab, reusing the same tab if already open. After approval, the card stays in that turn and scrolls with the conversation. It opens the approved snapshot read-only, even after a new plan starts in the same session. Request revision removes the pending card until the revised plan is submitted in a later turn. The pending card and tab share one client store. The tab offers a GFM preview (including GitHub Alerts) and a source view. Its top toolbar keeps only the view switch, review history, copy path, and refresh, and the fixed bottom bar places Request revision and Execute on the left. Previews reject unsafe link protocols; select any text, including multiple paragraphs, with the mouse and submit a comment from the floating composer. Clicking a bubble or highlighted text focuses its comment input.
 2. Select text and submit a comment from the floating composer; the Host saves comments to `plan.comments.json` by sidecar version. A batch allows up to 32 comments, 2,000 UTF-16 units per comment or overall instruction, and 48 KiB of UTF-8 including anchors. Blank comments, duplicate comment IDs, and unknown orphan records are rejected. When an external edit changes the text, the Host relocates comments by unique quote or exact context; changed or ambiguous quotes become orphans that keep their original quote and body. Orphans must be rebound to a current selection or deleted before explicit approval or revision. Implicit approval still includes orphaned comments and marks their status.
 3. Unsaved comments, instructions, and excerpts exist only in current-page memory; they are lost when all review components unmount or the page reloads. Saves are serialized with a debounce for text and immediately for comment add/remove, and execution or revision is blocked while edits are unsaved. A 409 save conflict keeps the local draft; when the disk revision changed, the draft comments are relocated onto the newer text for comparison and require explicit overwrite or discard. Overwrite saves with the latest sidecar version under CAS. Failed or uncertain deliveries keep the draft and never count as Host-saved feedback.
 4. While pending and idle, the owner can choose Execute or Request revision. Decision attempts in the same page reuse a stable `requestId` on retry, and duplicate requests return the same result. No action runs while the Agent is running, when the plan or sidecar version changed, while a draft exists, or when the file is unreadable. Plain user text during pending approval triggers implicit approval: in `agent/pre-step` the Host reads and pins the latest disk body and Host-saved feedback, then inserts a structured approval notice before the original user message for the next step. The original user text, attachments, and later messages are preserved. Only ordinary user messages with non-empty text trigger this; command records, plugin or plan-mode notices, attachment-only messages, subagent messages, and automatic exit notices do not. When a button request races plain text, an explicit request while the Agent is running is rejected and an already queued explicit decision is deduplicated by the projection.
@@ -77,7 +77,7 @@ Plan bodies, comments, metadata, and approved snapshots stay in the Host's DSH d
 
 ### Manual acceptance
 
-After installing and applying the update, start a new session with the target preset and run `/plan`. Check that the model writes the same plan file, edits it repeatedly, and a plan card appears at the end of that turn in the same position as the host plan document card after submission. Click Open to enter the right-side tab and confirm the top toolbar and bottom action bar are compact with no disclaimer-style copy; add a comment and confirm the highlight and input popover. Click Copy path, edit that path in an external editor, and refresh to check the body update and comment relocation. Confirm the entry card disappears immediately after Execute or Request revision and reappears at the end of a later turn after a revision is resubmitted. Also check plain-text and button races during pending approval, external edits after approval, and native single-question review with `mode: native`. Verify real model turns, Gateway behavior, full UI interaction, and restart recovery against these paths after installation.
+After installing and applying the update, start a new session with the target preset and run `/plan`. Check that the model writes the same plan file, edits it repeatedly, and a plan card appears at the end of that turn in the same position as the host plan document card after submission. Click Open to enter the right-side tab and confirm the top toolbar and bottom action bar are compact with no disclaimer-style copy; add a comment and confirm the highlight and input popover. Click Copy path, edit that path in an external editor, and refresh to check the body update and comment relocation. Confirm Request revision removes the pending card and resubmission shows it in the new turn. Click Execute and check that the card scrolls up with new messages. After execution ends and another plan starts, scroll back and verify that the original card opens the approved snapshot without approval controls. Also check plain-text and button races during pending approval, external edits after approval, and native single-question review with `mode: native`. Verify real model turns, Gateway behavior, full UI interaction, and restart recovery against these paths after installation.
 
 ## Bash tool
 
@@ -152,13 +152,19 @@ The native DSH boundaries still apply:
 
 Use Bash for regular commands and Coreutils, and `pwsh` for native Windows operations or PowerShell object processing. No provider dialect switching is needed.
 
+## Tool declarations and session permissions
+
+With full access (`danger-full-access`), the declarations shown to the model omit `sandbox_permissions`, `justification`, and escalation-only instructions. Omit both arguments on ordinary calls rather than supplying an empty reason. The declarations retain business parameters, required arguments, `timeoutMs` when supported, the execution host policy's `host` parameter, and sandbox error guidance.
+
+- **Standard (`standard`) and Creator (`cordis`)**: the native registry only removes fields when both match one canonical DSH escalation pair on a visible tool. This covers `bash`, `pwsh`, `write`, `edit`, `apply_patch`, and the separate `cua_run_code` program entry when available. Third-party tools keep custom fields with the same names.
+- **PTC (`ptc`)**: `run_code` remains the only directly callable entry. It requires `code` and `description`. `@deepseek-ai/dsh-tool-registry-ptc` provides the in-program SDK, recovery reminders, and permission checks for nested calls.
+- **Chat (`chat`) and Minimal (`minimal`)**: neither mounts this native registry. Their existing tool restrictions and persistent shell settings stay in place.
+
+The registry uses the effective file policy returned by `sandboxPolicy.resolve({ session })`. Permission changes take effect in the next step without affecting other sessions on the same preset. `read-only` and `workspace-write` retain the original declarations even when approvals are disabled. Lookups without a session or policy service also return the original definitions.
+
+Only the model-facing declaration changes. The registry does not rewrite arguments. If the model still sends undeclared fields, DSH applies its original validation, approval, and execution rules and may reject an unpaired argument or a blank reason.
+
 ## PTC tools
-
-### run_code and session permissions
-
-The `ptc` preset uses the session's effective file permissions to decide which `run_code` parameters the model sees. With full access (`danger-full-access`), the declaration omits `sandbox_permissions`, `justification`, and escalation instructions. It keeps the required strings `code` and `description`, `timeoutMs` when supported by the runtime, and any parameters added by the execution host policy.
-
-Switching to `read-only` or `workspace-write` restores the native DSH declaration on the next step. Disabling approvals does not change file permissions. `dsh-meteo-plugin-kit/ptc/registry` uses `@deepseek-ai/dsh-tool-registry-ptc`, so DSH still provides the in-program tool SDK, validates argument pairs, handles approvals, and checks permissions for nested calls.
 
 ### Literal text search with grep
 
@@ -322,13 +328,15 @@ Bash commands use Bash syntax and Git Bash/MSYS2 path conventions. Microsoft Cor
 
 `package.json` declares `engines.dsh: ^0.4.0-rc.1` and Cordis `~4.3.0`; the Plan, LLM, Scope, tools, and Shell host peer ranges are listed in that manifest. Enhanced review targets the Web Client in DSH Desktop `0.4.0-rc.1` and uses the native `planMode` controller, scoped tool restrictions, `sessionProjections`, `agent/pre-step`, `agent/status`, and an authenticated `webServer` route. The declared ranges do not imply testing on every version.
 
-Preset overrides replace the complete preset `config`, changing Shell rows, plan review, and the `tool-registry-ptc` and `tool-fs-search` rows in `ptc`. Preset `order` tracks the shipped roster (standard 1, chat 2, ptc 3, minimal 4, cordis 5), and `chat` remains untouched. Update [cordis.patch.yml](cordis.patch.yml) when DSH changes its preset structure. The `run_code` adapter matches the escalation text shipped with DSH Desktop `0.4.0-rc.1`. Run the PTC smoke test after upgrading the registry or Node runtime to check both wording and parameters.
+Preset overrides replace the complete preset `config`, changing Shell rows, plan review, tool registries, and PTC search. Preset `order` tracks the shipped roster (standard 1, chat 2, ptc 3, minimal 4, cordis 5), and `chat` remains untouched. Update [cordis.patch.yml](cordis.patch.yml) when DSH changes its preset structure. The adapters match exact escalation text from PowerShell and program entries in DSH Desktop `0.4.0-rc.1`. Run both native and PTC smoke tests after upgrading to check wording and parameters.
 
 ## Development
 
-Implementations and tests are grouped by component. Run `npm test` and `npm pack --dry-run` sequentially because both rebuild the same Client artifact. The patch test checks the shipping defaults: leave each preset on `native` when running it.
+Implementations and tests are grouped by component. Run `npm test` and `npm pack --dry-run` sequentially because both rebuild the same Client artifact. The patch test checks preset mounts against the shipping defaults.
 
 - `tests/bash/unit.test.mjs`, `tests/bash/runtime-smoke.mjs`, `tests/bash/pwsh-smoke.mjs` — Bash runtime resolution, argument behavior, real execution, and native PowerShell availability.
+- `tests/native/registry.test.mjs` — session isolation, canonical field pairs, definition identity, dynamic registration and removal.
+- `tests/native/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/native/runtime-smoke.mjs` in DSH Desktop Bash. In-memory sessions compare model-facing declarations against native DSH and exercise permission changes, restoration, visibility, host selection, real Bash execution, validation, guards, and approval. A named DSH program registry supplies the `cua_run_code` schema without operating the desktop.
 - `tests/ptc/schema.test.mjs`, `tests/ptc/grep.test.mjs` — session isolation for `run_code` declarations, external JSON Schema normalization, literal escaping, mutually exclusive arguments, and regex compatibility.
 - `tests/ptc/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs` in DSH Desktop Bash. An isolated Cordis context with in-memory sessions compares declarations and the SDK against native DSH. It tests permission changes, argument validation, denial without an approval service, the host parameter, recovery reminders, nested guards, and real ripgrep searches without modifying the profile or connecting to a remote host.
 - `tests/persona/persona.test.mjs` — persona parsing, directory override and hot reload, command and projection folding, Agent-scoped override lifecycle, plugin wiring, and watcher cleanup.

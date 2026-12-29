@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict'
+import { createRequire, registerHooks } from 'node:module'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+if (!process.env.DSH_INSTALL_DIR) throw new Error('Run this check from the DSH Desktop environment')
+const anchor = pathToFileURL(path.join(process.env.DSH_INSTALL_DIR, 'package.json'))
+const host = createRequire(anchor)
+const { Context } = host('@deepseek-ai/cordis')
+const { ArraySessionData, SessionDataService } = host('@deepseek-ai/dsh-session-data')
+const { buildSessionHeader } = host('@deepseek-ai/dsh-session')
+const { Session } = host('@deepseek-ai/dsh-session-store')
+const { setSandboxMode } = host('@deepseek-ai/dsh-sandbox-policy')
+const { setApprovalPolicy } = host('@deepseek-ai/dsh-user-approval')
+const { createScope } = host('@deepseek-ai/dsh-scope')
+const { ToolStep } = host('@deepseek-ai/dsh-tools/pipeline')
+const { PtcToolRegistry } = host('@deepseek-ai/dsh-tool-registry-ptc')
+
+const peers = registerHooks({
+  resolve(name, context, next) {
+    if (name.startsWith('@deepseek-ai/') && context.parentURL?.includes('/components/')) {
+      return next(name, { ...context, parentURL: anchor.href })
+    }
+    return next(name, context)
+  },
+})
+const registry = await import('dsh-meteo-plugin-kit/native/registry')
+const { default: Bash } = await import('dsh-meteo-plugin-kit/bash/executor')
+peers.deregister()
+
+async function mountTools(ctx, mode) {
+  await ctx.plugin(SessionDataService)
+  for (const name of ['session-projection', 'system-prompt', 'tools', 'subprocess-local', 'sandbox-local', 'user-approval']) {
+    await ctx.plugin(host(`@deepseek-ai/dsh-${name}`).default)
+  }
+  await ctx.plugin(host('@deepseek-ai/dsh-sandbox-policy').default, { mode })
+  for (const name of ['fs-sandbox', 'working-directory', 'ptc-runtime-node']) {
+    await ctx.plugin(host(`@deepseek-ai/dsh-${name}`).default)
+  }
+  await ctx.plugin(host('@deepseek-ai/dsh-tool-registry-native'))
+  await ctx.plugin(host('@deepseek-ai/dsh-shell-env'))
+  const bash = ctx.isolate('shell')
+  await bash.plugin(Bash, { cwd: process.cwd() })
+  await bash.plugin(host('@deepseek-ai/dsh-tool-bash'))
+  const pwsh = ctx.isolate('shell')
+  await pwsh.plugin(host('@deepseek-ai/dsh-pwsh-sandbox').default, { cwd: process.cwd() })
+  await pwsh.plugin(host('@deepseek-ai/dsh-tool-pwsh'))
+  await ctx.plugin(host('@deepseek-ai/dsh-tool-fs'))
+  // The named program entry uses DSH's real program schema without connecting to a desktop.
+  ctx.tools.include(new PtcToolRegistry(ctx, { name: 'cua_run_code', description: 'Run a computer program.' }))
+  ctx.tools.register({
+    name: 'mcp_business', description: 'Explain a business decision.',
+    parameters: { type: 'object', properties: { sandbox_permissions: { type: 'string' }, justification: { type: 'string' } } },
+    output: { schema: { type: 'string' }, render: () => [] },
+    async execute() { return 'ok' },
+  })
+}
+
+function createAgent(ctx, parent, id, events = []) {
+  const header = buildSessionHeader(id, { cwd: process.cwd() })
+  const data = new ArraySessionData({ header, events: [...events], inheritedEventCount: 0 }, ctx.get('sessionData'))
+  const agent = { id, session: Session.fromData(data, { mode: events.length ? 'restore' : 'create' }) }
+  agent.ctx = createScope(ctx, agent, { parent }).ctx
+  return agent
+}
+
+async function declarations(agent) {
+  const tools = agent.ctx.get('tools')
+  const toolStep = ToolStep.capture(tools, agent)
+  const prompt = await agent.ctx.get('systemPrompt').assemble({ scope: agent, agent, session: agent.session, toolStep })
+  for (const entry of prompt.tools) {
+    assert.ok(toolStep.declares(tools.get(entry.name, agent)), entry.name)
+  }
+  return prompt.tools
+}
+
+const targets = ['bash', 'pwsh', 'write', 'edit', 'apply_patch', 'cua_run_code']
+
+function checkFullAccess(native, full) {
+  assert.deepEqual(full.map(tool => tool.name), native.map(tool => tool.name))
+  for (const name of [...targets, 'read', 'mcp_business']) assert.ok(native.some(tool => tool.name === name), name)
+  for (const [index, original] of native.entries()) {
+    const entry = full[index]
+    if (!targets.includes(entry.name)) {
+      assert.deepEqual(entry, original)
+      continue
+    }
+    const { sandbox_permissions, justification, ...properties } = original.parameters.properties
+    assert.ok(sandbox_permissions && justification, entry.name)
+    assert.deepEqual(entry.parameters, { ...original.parameters, properties })
+    if (entry.name === 'cua_run_code') {
+      assert.match(original.description, /A sandbox escalation/)
+      assert.match(entry.description, /current directory/)
+      assert.doesNotMatch(entry.description, /escalation|Request wider access/)
+      assert.ok(properties.timeoutMs)
+    } else if (entry.name === 'pwsh') {
+      assert.equal(entry.description, original.description.replace('escalate the exact command once or ', ''))
+    } else {
+      assert.equal(entry.description, original.description)
+    }
+  }
+}
+
+async function execute(agent, name, args, step) {
+  const tools = agent.ctx.get('tools')
+  const { results } = await tools.execute({
+    agent, toolStep: step ?? ToolStep.capture(tools, agent), signal: AbortSignal.timeout(15000),
+    calls: [{ type: 'tool-call', id: crypto.randomUUID(), name, arguments: JSON.stringify(args) }],
+  })
+  return results[0].result
+}
+
+const command = { command: 'printf native-ok', description: 'Print a fixed test marker' }
+
+async function checkExecution(agent, restricted) {
+  const ok = await execute(agent, 'bash', { ...command, host: 'local' })
+  assert.equal(ok.isError, false, JSON.stringify(ok.content))
+  assert.equal(ok.value.stdout.text, 'native-ok')
+  const invalid = await execute(agent, 'bash', { ...command, sandbox_permissions: 'workspace-write', justification: '' })
+  assert.equal(invalid.error.info.code, 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
+  const unpaired = await execute(agent, 'pwsh', { ...command, justification: 'unpaired' })
+  assert.equal(unpaired.error.info.code, 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
+  const release = agent.ctx.get('tools').guard(exec => exec.name === 'bash' ? 'Scoped guard denied Bash' : undefined)
+  const guarded = await execute(agent, 'bash', command)
+  release()
+  assert.match(guarded.error.message, /Scoped guard denied Bash/)
+
+  restricted.session.append('turn/start', { turn: 1 })
+  const rejected = await execute(restricted, 'bash', {
+    ...command, sandbox_permissions: 'workspace-write', justification: 'Check the approval decision.',
+  })
+  restricted.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rejected.error.info.code, 'SANDBOX_ESCALATION_REJECTED')
+  assert.ok(restricted.session.ownEvents().some(event => event.type === 'approval/decided' && event.data.outcome === 'rejected'))
+}
+
+async function checkDynamicTools(agent, other) {
+  const tools = agent.ctx.get('tools')
+  const late = { ...tools.getRegistration('write', agent), name: 'late' }
+  const remove = tools.register(late)
+  const step = ToolStep.capture(tools, agent)
+  assert.equal(tools.get('late', agent).origin, late)
+  assert.equal(tools.get('late', other), undefined)
+  remove()
+  assert.equal(tools.get('late', agent), undefined)
+  assert.ok(!(await declarations(agent)).some(tool => tool.name === 'late'))
+  const replacement = tools.register({ ...late })
+  assert.equal(step.declares(tools.get('late', agent)), false)
+  replacement()
+  const lift = tools.restrict({ deny: ['pwsh'] })
+  assert.equal(tools.get('pwsh', agent), undefined)
+  assert.ok(!(await declarations(agent)).some(tool => tool.name === 'pwsh'))
+  assert.ok(tools.get('pwsh', other))
+  lift()
+}
+
+async function run(id, defaultMode) {
+  const ctx = new Context()
+  try {
+    await mountTools(ctx, defaultMode)
+    const preset = { id }
+    const local = createScope(ctx, preset)
+    const baseline = createAgent(ctx, undefined, 'baseline')
+    const agent = createAgent(ctx, preset, 'switch')
+    const other = createAgent(ctx, preset, 'restricted')
+    setApprovalPolicy(other.session, 'never')
+    setSandboxMode(other.session, 'read-only')
+    const native = await declarations(baseline)
+    await local.ctx.plugin(registry)
+    assert.deepEqual(await declarations(other), native)
+    if (defaultMode === 'danger-full-access') checkFullAccess(native, await declarations(agent))
+    else assert.deepEqual(await declarations(agent), native)
+
+    setSandboxMode(agent.session, 'danger-full-access')
+    const [full, restricted] = await Promise.all([declarations(agent), declarations(other)])
+    checkFullAccess(native, full)
+    assert.deepEqual(restricted, native)
+    assert.deepEqual(await declarations(baseline), native)
+    const oldStep = ToolStep.capture(ctx.tools, agent)
+    setSandboxMode(agent.session, 'workspace-write')
+    assert.deepEqual(await declarations(agent), native)
+    const stale = await execute(agent, 'bash', command, oldStep)
+    assert.equal(stale.error.info.code, 'UNKNOWN_TOOL')
+    setSandboxMode(agent.session, 'danger-full-access')
+    assert.deepEqual(await declarations(agent), full)
+    await checkDynamicTools(agent, other)
+
+    await ctx.plugin(host('@deepseek-ai/dsh-exec-host').default)
+    await ctx.plugin(host('@deepseek-ai/dsh-exec-host-policy'), { style: 'parameter' })
+    const hosted = await declarations(agent)
+    assert.equal(hosted.find(tool => tool.name === 'bash').parameters.properties.host.type, 'string')
+    checkFullAccess(await declarations(baseline), hosted)
+    assert.deepEqual(await declarations(other), await declarations(baseline))
+    const restored = createAgent(ctx, preset, agent.id, await agent.session.readEvents())
+    assert.deepEqual(await declarations(restored), hosted)
+    await checkExecution(restored, other)
+    console.log(`${id}: native declarations, switching, restoration, visibility, host, validation, guard and approval passed`)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+}
+
+await run('standard', 'read-only')
+await run('cordis', 'danger-full-access')

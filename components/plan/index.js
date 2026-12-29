@@ -59,13 +59,32 @@ export async function apply(ctx, config) {
     void bind(agent).catch(error => ctx.logger.warn('Plan binding failed: %s', error.message))
   }
 
+  const policyOrder = ctx.systemPrompt.getSectionOrder('PLAN_POLICY')
   ctx.systemPrompt.section({
-    name: 'plan:policy', order: ctx.systemPrompt.getSectionOrder('PLAN_POLICY'), interpolate: false,
-    retirement: 'Plan mode rules no longer apply.', replacement: '',
+    name: 'plan:policy', order: policyOrder, interpolate: false,
+    retirement: 'Plan mode rules no longer apply.',
     text({ agent }) {
       if (!agent || agent.session.header.origin === 'subagent') return ''
       const { active, pending } = ctx.planMode.get(agent)
-      return (pending ?? active) && !stateOf(agent).view.submitted ? planning : ''
+      const { entered } = stateOf(agent)
+      return entered || (pending ?? active) ? planning : ''
+    },
+  })
+  ctx.systemPrompt.section({
+    name: 'plan:status', order: policyOrder + 1, interpolate: false,
+    retirement: 'Plan mode is inactive.', replacement: '',
+    text({ agent }) {
+      if (!agent || agent.session.header.origin === 'subagent') return ''
+      const { active, pending } = ctx.planMode.get(agent)
+      const { entered, view } = stateOf(agent)
+      const effective = pending ?? active
+      if (!entered && !effective) return ''
+      if (effective && (view.submitted || view.exitReady)) {
+        return 'A plan has been submitted and is waiting to leave plan mode. Do not modify the workspace or edit the plan until the user reviews or leaves plan mode.'
+      }
+      return effective
+        ? 'Plan mode is active. Follow the plan-mode instructions.'
+        : 'Plan mode is inactive. The plan-mode instructions no longer apply.'
     },
   })
   ctx.on('agent/pre-step', actions.preStep)

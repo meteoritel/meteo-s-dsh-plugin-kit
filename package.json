@@ -2,7 +2,7 @@
   "name": "dsh-meteo-plugin-kit",
   "version": "2.1.1",
   "private": false,
-  "description": "Adds a Coreutils Bash terminal, PTC tool fixes, persona prompts and optional plan reviews to DeepSeek Harness.",
+  "description": "Adds Coreutils Bash, session-aware tool schemas, PTC fixes, persona prompts and optional plan reviews to DeepSeek Harness.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -35,6 +35,8 @@
     "./plan/api": "./components/plan/http.js",
     "./plan/api/locale/*.json": "./components/plan/locale/*.json",
     "./plan/locale/*.json": "./components/plan/locale/*.json",
+    "./native/registry": "./components/ptc/native-registry.js",
+    "./native/registry/locale/*.json": "./components/ptc/locale/*.json",
     "./ptc": "./components/ptc/index.js",
     "./ptc/registry": "./components/ptc/registry.js",
     "./ptc/search": "./components/ptc/search.js",
@@ -74,7 +76,7 @@
     "build": "node scripts/build-client.mjs",
     "prepack": "npm run build",
     "pretest": "npm run build",
-    "test": "node --test tests/bash/unit.test.mjs tests/ptc/schema.test.mjs tests/ptc/grep.test.mjs tests/persona/persona.test.mjs tests/plan/*.test.mjs tests/assembly/bundle.test.mjs && node tests/assembly/patch.test.mjs",
+    "test": "node --test tests/bash/unit.test.mjs tests/native/registry.test.mjs tests/ptc/schema.test.mjs tests/ptc/grep.test.mjs tests/persona/persona.test.mjs tests/plan/*.test.mjs tests/assembly/bundle.test.mjs && node tests/assembly/patch.test.mjs",
     "test:runtime": "node tests/bash/runtime-smoke.mjs",
     "test:pwsh": "node tests/bash/pwsh-smoke.mjs"
   },
