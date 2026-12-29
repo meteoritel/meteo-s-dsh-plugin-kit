@@ -240,6 +240,7 @@ test('persona requests reject unauthorized writes, unknown actions, extra paths 
   for (const [body, kind, status, code] of invalidRequests) {
     const response = await invokeJson(handler, { body: JSON.stringify(body), peer: { principal: { kind } } })
     assert.equal(response.status, status, code)
+    assert.equal(response.payload.ok, false)
     assert.equal(response.payload.error.code, code)
   }
   assert.deepEqual(fs.readdirSync(userDir), [])
@@ -648,6 +649,7 @@ test('registered owner API maps conflicts, persists overrides and restores the s
   const draft = { id: 'alpha', name: 'User Alpha', body: 'user alpha body', description: 'override' }
   const created = await post({ action: 'save', draft, expectedRevision: null })
   assert.equal(created.status, 200)
+  assert.equal(created.payload.ok, true)
   const { revision } = created.payload.result
   assert.deepEqual(fs.readdirSync(userDir), ['alpha.md'])
   assert.equal(fs.readFileSync(importedFile, 'utf8'), original)

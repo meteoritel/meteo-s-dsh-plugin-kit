@@ -79,10 +79,11 @@ export function createJsonPostHandler({
       }
 
       const result = await handle(parsed.data, { req, res, peer })
-      sendJson(res, 200, { result })
+      sendJson(res, 200, { ok: true, result })
     } catch (error) {
       if (error instanceof HttpRequestError) {
         sendJson(res, error.status, {
+          ok: false,
           error: { code: error.code, message: error.message },
           ...(error.extra ?? {}),
         })
@@ -92,6 +93,7 @@ export function createJsonPostHandler({
         const mapped = await mapError(error)
         if (mapped) {
           sendJson(res, mapped.status, {
+            ok: false,
             error: { code: mapped.code, message: mapped.message },
             ...(mapped.extra ?? {}),
           })
@@ -99,7 +101,7 @@ export function createJsonPostHandler({
         }
       }
       logger?.warn(`${logContext}: %s`, error?.message ?? String(error))
-      sendJson(res, 500, { error: { code: internalCode, message: internalMessage } })
+      sendJson(res, 500, { ok: false, error: { code: internalCode, message: internalMessage } })
     }
   }
 }

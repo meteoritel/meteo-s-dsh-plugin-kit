@@ -86,13 +86,14 @@ test('owner POST returns a non-cacheable JSON envelope', async () => {
   assert.equal(result.headers['content-type'], 'application/json; charset=utf-8')
   assert.equal(result.headers['cache-control'], 'no-store')
   assert.equal(result.headers['x-content-type-options'], 'nosniff')
-  assert.deepEqual(result.payload, { result: { pong: 'ok' } })
+  assert.deepEqual(result.payload, { ok: true, result: { pong: 'ok' } })
 })
 
 test('non-POST requests advertise the allowed method', async () => {
   const result = await invokeJson(ping, { method: 'GET' })
   assert.equal(result.status, 405)
   assert.equal(result.headers.allow, 'POST')
+  assert.equal(result.payload.ok, false)
   assert.equal(result.payload.error.code, 'method')
 })
 
@@ -108,6 +109,7 @@ for (const [reason, options, status, code] of [
   test(`POST rejects ${reason}`, async () => {
     const result = await invokeJson(ping, { body, ...options })
     assert.equal(result.status, status)
+    assert.equal(result.payload.ok, false)
     assert.equal(result.payload.error.code, code)
   })
 }
@@ -122,10 +124,10 @@ test('request errors keep their status and unknown failures hide private details
   })
   const missing = await invokeJson(handler, { body: JSON.stringify({ action: 'ping', value: 'expired' }) })
   assert.equal(missing.status, 404)
-  assert.deepEqual(missing.payload, { error: { code: 'expired', message: 'Missing' } })
+  assert.deepEqual(missing.payload, { ok: false, error: { code: 'expired', message: 'Missing' } })
   const failed = await invokeJson(handler, { body })
   assert.equal(failed.status, 500)
-  assert.deepEqual(failed.payload, { error: { code: 'internal', message: 'Request failed' } })
+  assert.deepEqual(failed.payload, { ok: false, error: { code: 'internal', message: 'Request failed' } })
 })
 
 test('postJson resolves the app base, sends JSON and unwraps results', async t => {
@@ -155,7 +157,7 @@ test('postJson exposes a mapped HTTP conflict with the latest version', async t 
   })
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const response = await invokeJson(handler, { body: options.body })
-    assert.deepEqual(response.payload, { error: { code: 'conflict', message: 'Changed' }, latest: { version: 3 } })
+    assert.deepEqual(response.payload, { ok: false, error: { code: 'conflict', message: 'Changed' }, latest: { version: 3 } })
     return Response.json(response.payload, { status: response.status })
   })
   await assert.rejects(postJson('/api', { action: 'ping', value: 'save' }), {
