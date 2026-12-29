@@ -1,6 +1,6 @@
 import z from '@deepseek-ai/schemastery'
 import { BashTerminalBackend } from '@deepseek-ai/dsh-terminal-bash'
-import { resolveCoreutilsRuntime, runtimeEnvironment, terminalShellArgs } from './resolve.js'
+import { coreutilsPathSchema, resolveCoreutilsRuntime, runtimeEnvironment, terminalShellArgs } from './resolve.js'
 
 export const name = 'meteo-bash-terminal'
 export const inject = ['terminals', 'sandboxPolicy', 'subprocess', 'workingDirectory']
@@ -10,9 +10,7 @@ export const Config = z.object({
   shellDialect: z.string().default('bash'),
   shellPath: z.string().required(false),
   shellArgs: z.array(z.string()).required(false),
-  bashPath: z.string().required(false),
-  coreutilsPath: z.string().required(false),
-  coreutilsBinPath: z.string().required(false),
+  ...coreutilsPathSchema(z),
   rows: z.number().default(40),
   cols: z.number().default(160),
   scrollbackLines: z.number().default(10000),
@@ -24,14 +22,14 @@ export const Config = z.object({
   handoffGraceMs: z.number().default(500),
   promptTailGraceMs: z.number().default(0),
   timeoutMs: z.number().default(30000),
-  disposeGraceMs: z.number().default(3000)
+  disposeGraceMs: z.number().default(3000),
 })
 
 export function resolveConfig(config) {
   validateTerminalConfig(config)
   const runtime = resolveCoreutilsRuntime({ ...config, bashPath: config.shellPath || config.bashPath })
   if (config.shellDialect !== undefined && config.shellDialect !== 'bash') {
-    throw new Error('coreutils-terminal: shellDialect must be bash')
+    throw new Error('meteo-bash-terminal: shellDialect must be bash')
   }
   return {
     ...config,
@@ -39,7 +37,7 @@ export function resolveConfig(config) {
     shellPath: runtime.bashPath,
     shellArgs: terminalShellArgs(config),
     backendType: config.backendType || 'coreutils-bash',
-    coreutilsRuntime: runtime
+    coreutilsRuntime: runtime,
   }
 }
 
@@ -48,19 +46,19 @@ export function validateTerminalConfig(config) {
   const nonNegative = ['idleSilenceMs', 'handoffGraceMs', 'promptTailGraceMs', 'disposeGraceMs']
   for (const key of positive) {
     if (!Number.isFinite(config[key]) || config[key] <= 0) {
-      throw new Error(`coreutils-terminal: ${key} must be a positive finite number`)
+      throw new Error(`meteo-bash-terminal: ${key} must be a positive finite number`)
     }
   }
   for (const key of nonNegative) {
     if (!Number.isFinite(config[key]) || config[key] < 0) {
-      throw new Error(`coreutils-terminal: ${key} must be a non-negative finite number`)
+      throw new Error(`meteo-bash-terminal: ${key} must be a non-negative finite number`)
     }
   }
   if (config.maxReadBytes > config.scrollbackMaxBytes) {
-    throw new Error('coreutils-terminal: maxReadBytes must not exceed scrollbackMaxBytes')
+    throw new Error('meteo-bash-terminal: maxReadBytes must not exceed scrollbackMaxBytes')
   }
   if (config.handoffGraceMs < config.pollIntervalMs) {
-    throw new Error('coreutils-terminal: handoffGraceMs must be at least pollIntervalMs')
+    throw new Error('meteo-bash-terminal: handoffGraceMs must be at least pollIntervalMs')
   }
 }
 
@@ -72,8 +70,8 @@ class CoreutilsBashTerminalBackend extends BashTerminalBackend {
         ...spec,
         env: {
           ...runtimeEnvironment(runtime, spec.env),
-          NO_COLOR: '1'
-        }
+          NO_COLOR: '1',
+        },
       })
     })
   }
