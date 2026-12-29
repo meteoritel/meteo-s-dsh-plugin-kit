@@ -63,10 +63,10 @@ test('creation normalizes line endings and links the cached metadata and feedbac
 })
 
 test('drafts with missing or empty top-level titles cannot be submitted', async () => {
-  const spaced = await makePlan('  # Spaced Title  \nbody')
+  const spaced = await makePlan('# Spaced Title  \nbody')
   assert.equal(spaced.doc.title, 'Spaced Title')
   requirePlan(spaced.doc)
-  for (const raw of ['draft without heading', '#   \nbody', '## Sub heading', '#\t']) {
+  for (const raw of ['draft without heading', '\n\n# Third-line heading\nbody', '#   \nbody', '## Sub heading', '#\t']) {
     const draft = await makePlan(raw)
     assert.equal(draft.doc.title, 'plan.md')
     assert.throws(() => requirePlan(draft.doc), code('invalid'))

@@ -46,7 +46,7 @@ export function readText(filename, limit) {
 }
 
 function planTitle(content) {
-  return /^#[ \t]+(\S[^\n]*)/.exec(content.trim())?.[1].trim().slice(0, 240) ?? null
+  return /^#[ \t]+(\S[^\n]*)/.exec(content)?.[1].trim().slice(0, 240) ?? null
 }
 
 function document(raw) {
