@@ -1,11 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { link, lstat, mkdir, open, rename, rm } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { link, lstat, mkdir, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
-import { dshPath } from '@deepseek-ai/dsh-home-paths'
-import { normalizePlan } from './protocol.js'
+import { atomicWrite, createKeyedLock, readUtf8WithLimit, sha256 } from '../../shared/fs.js'
+import { kitDataPath } from '../../shared/identity.js'
+import { normalizePlan, PLAN_LIMITS, PLAN_PHASES } from './protocol.js'
 
-export const MAX_PLAN_BYTES = 256 * 1024
-const locks = new Map()
+export { atomicWrite }
+export const MAX_PLAN_BYTES = PLAN_LIMITS.maxPlanBytes
 
 export class PlanError extends Error {
   constructor(code, message) {
@@ -15,69 +16,33 @@ export class PlanError extends Error {
 }
 
 // The first write has no plan ID yet, so creation and all later actions share the session lock.
-export async function withPlanLock(sessionId, work) {
-  const previous = locks.get(sessionId)
-  const gate = Promise.withResolvers()
-  locks.set(sessionId, gate.promise)
-  await previous
-  try {
-    return await work()
-  } finally {
-    gate.resolve()
-    if (locks.get(sessionId) === gate.promise) locks.delete(sessionId)
-  }
-}
+export const withPlanLock = createKeyedLock()
 
 function paths(sessionId, planId, dir) {
-  return { sessionId, planId, dir, path: path.join(dir, 'plan.md'),
-    meta: path.join(dir, 'plan.meta.json'), comments: path.join(dir, 'plan.comments.json') }
+  return {
+    sessionId,
+    planId,
+    dir,
+    path: path.join(dir, 'plan.md'),
+    meta: path.join(dir, 'plan.meta.json'),
+    comments: path.join(dir, 'plan.comments.json'),
+  }
 }
 
 export function planFiles(sessionId, planId) {
   if (!/^[\w-]+$/.test(sessionId) || !/^[a-f0-9-]{36}$/.test(planId)) {
     throw new PlanError('identity', 'Invalid plan identity')
   }
-  const dir = dshPath('data', 'dsh-meteo-plugin-kit', 'plans', sessionId, planId)
+  const dir = kitDataPath('plans', sessionId, planId)
   return paths(sessionId, planId, dir)
 }
 
-export async function readText(filename, limit) {
-  if (!(await lstat(filename)).isFile()) throw new PlanError('invalid', 'Expected a regular file')
-  const file = await open(filename, 'r')
-  try {
-    const bytes = Buffer.allocUnsafe(limit + 1)
-    let size = 0
-    while (size <= limit) {
-      const { bytesRead } = await file.read(bytes, size, bytes.length - size)
-      if (!bytesRead) break
-      size += bytesRead
-    }
-    if (size > limit) throw new PlanError('size', 'File exceeds the size limit')
-    try {
-      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size))
-    } catch {
-      throw new PlanError('encoding', 'File is not valid UTF-8')
-    }
-  } finally {
-    await file.close()
-  }
-}
-
-export async function atomicWrite(filename, content, beforeCommit) {
-  const temp = `${filename}.${randomUUID()}.tmp`
-  const file = await open(temp, 'wx', 0o600)
-  try {
-    try {
-      await file.writeFile(content)
-      await file.sync()
-    } finally {
-      await file.close()
-    }
-    if (beforeCommit) await beforeCommit()
-    await rename(temp, filename)
-  } finally {
-    await rm(temp, { force: true })
-  }
+export function readText(filename, limit) {
+  return readUtf8WithLimit(filename, limit, {
+    invalidType: () => new PlanError('invalid', 'Expected a regular file'),
+    tooLarge: () => new PlanError('size', 'File exceeds the size limit'),
+    invalidEncoding: () => new PlanError('encoding', 'File is not valid UTF-8'),
+  })
 }
 
 function planTitle(content) {
@@ -89,7 +54,7 @@ function document(raw) {
   if (!content.isWellFormed() || content.includes('\0')) throw new PlanError('encoding', 'Invalid UTF-8 plan')
   if (Buffer.byteLength(content) > MAX_PLAN_BYTES) throw new PlanError('size', 'Plan exceeds 256 KiB')
   const title = planTitle(content) ?? 'plan.md'
-  return { content, title, revision: createHash('sha256').update(content).digest('hex') }
+  return { content, title, revision: sha256(content) }
 }
 
 export function requirePlan(doc) {
@@ -111,15 +76,23 @@ export function checkRevision(doc, expected) {
 async function cacheMetadata(files, doc, lastUpdatedBy) {
   let previous
   try {
-    previous = JSON.parse(await readText(files.meta, 4096))
+    previous = JSON.parse(await readText(files.meta, PLAN_LIMITS.maxMetaBytes))
   } catch (error) {
     if (error.code !== 'ENOENT' && !(error instanceof SyntaxError) && error.code !== 'size') throw error
   }
-  if (previous?.schemaVersion === 1 && previous.sessionId === files.sessionId && previous.planId === files.planId &&
-      previous.revision === doc.revision && previous.title === doc.title) return
+  if (previous?.schemaVersion === 1 && previous.sessionId === files.sessionId && previous.planId === files.planId
+      && previous.revision === doc.revision && previous.title === doc.title) return
   const now = new Date().toISOString()
-  const meta = { schemaVersion: 1, planId: files.planId, sessionId: files.sessionId,
-    createdAt: previous?.createdAt ?? now, updatedAt: now, title: doc.title, revision: doc.revision, lastUpdatedBy }
+  const meta = {
+    schemaVersion: 1,
+    planId: files.planId,
+    sessionId: files.sessionId,
+    createdAt: previous?.createdAt ?? now,
+    updatedAt: now,
+    title: doc.title,
+    revision: doc.revision,
+    lastUpdatedBy,
+  }
   await atomicWrite(files.meta, JSON.stringify(meta))
 }
 
@@ -168,9 +141,11 @@ export async function copyInheritedPlan(session, state) {
   await withPlanLock(owner, async () => {
     const doc = await readBody(source)
     await createPlan(files, doc.content, async staging => {
-      await atomicWrite(staging.comments, await readText(source.comments, 48 * 1024))
+      await atomicWrite(staging.comments, await readText(source.comments, PLAN_LIMITS.maxFeedbackBytes))
       let revision = queue?.decision === 'approve' ? queue.revision : null
-      if (view.phase === 'approved_executing' || view.phase === 'execution_ended') revision = view.revision
+      if (view.phase === PLAN_PHASES.approvedExecuting || view.phase === PLAN_PHASES.executionEnded) {
+        revision = view.revision
+      }
       if (revision) await pinPlan(staging, await readPin(source, revision))
     })
   })

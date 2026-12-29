@@ -1,135 +1,154 @@
+import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import test from 'node:test'
+import { buildPatchModel, renderPatchYaml } from '../../assembly/render-patch.mjs'
+import { PLAN_MODE_ANCHOR } from '../../assembly/upstream-presets.mjs'
+import { KIT_MANIFEST } from '../../kit.manifest.mjs'
 
-const file = process.argv[2] ?? new URL('../../cordis.patch.yml', import.meta.url)
-const text = fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n')
-const norm = text.replace(/"/g, "'")
+const patchUrl = new URL('../../cordis.patch.yml', import.meta.url)
 
-const requiredIds = [
-  'pwsh-sandbox',
-  'meteo-bash-executor',
-  'meteo-bash-terminal-global',
-  'meteo-ptc-schema',
-  'meteo-persona',
-  'meteo-persona-client-anchor',
-  'preset-standard',
-  'preset-ptc',
-  'preset-minimal',
-  'preset-cordis'
-]
-
-const removedPackages = [
+const REMOVED_PACKAGES = [
   '@deepseek-ai/dsh-tool-executor-ptc',
   '@deepseek-ai/dsh-agent-tool-presentation',
   '@deepseek-ai/dsh-workflow-ptc',
   '@deepseek-ai/dsh-tool-workflow',
-  '@deepseek-ai/dsh-tool-ralph'
+  '@deepseek-ai/dsh-tool-ralph',
 ]
 
-const lines = norm.split('\n')
-const count = (pattern) => (norm.match(pattern) ?? []).length
-const assert = (condition, message) => {
-  if (!condition) throw new Error(message)
-}
+const RETIRED_IDS = [
+  'coreutils-tool-schema-guard',
+  'coreutils-persona',
+  'coreutils-terminal-global',
+  'coreutils-terminal',
+  'coreutils-bash-sandbox',
+  'coreutils-bash-shell',
+  'meteo-persona-section',
+  'delegation',
+]
 
-function leafBlocks(id) {
-  const blocks = []
-  for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^(\s*)- id: (\S+)\s*$/)
-    if (!m || m[2] !== id) continue
-    const body = [lines[i]]
-    for (let j = i + 1; j < lines.length; j++) {
-      if (/^\s*- id:/.test(lines[j]) || /^- /.test(lines[j])) break
-      body.push(lines[j])
+function flattenRows(nodes) {
+  const rows = []
+  for (const node of nodes) {
+    if (node.insert) {
+      rows.push(...flattenRows(node.insert))
+      continue
     }
-    blocks.push(body.join('\n'))
+    rows.push(node)
+    if (node.group && Array.isArray(node.config)) {
+      rows.push(...flattenRows(node.config))
+    }
+    if (Array.isArray(node.config?.plugins)) {
+      rows.push(...flattenRows(node.config.plugins))
+    }
   }
-  return blocks
+  return rows
 }
 
-function expectLeafCount(id, expected) {
-  const found = leafBlocks(id)
-  assert(found.length === expected, `expected ${expected} entry(ies) for ${id}, found ${found.length}`)
-  return found
-}
+test('cordis.patch.yml matches the manifest-rendered output byte for byte', () => {
+  const model = buildPatchModel(KIT_MANIFEST)
+  const expected = renderPatchYaml(model)
+  const actual = fs.readFileSync(patchUrl, 'utf8').replace(/\r\n?/g, '\n')
+  assert.equal(actual, expected, 'cordis.patch.yml is out of sync; run `npm run build:patch`')
+})
 
-assert(/^- id: pwsh-sandbox\n\s+name: '@deepseek-ai\/dsh-pwsh-sandbox'\n\s+disabled: false/m.test(norm), 'root pwsh sandbox must stay enabled for permission-presets')
+test('patch model satisfies root, preset isolation, registry and safety invariants', () => {
+  const model = buildPatchModel(KIT_MANIFEST)
+  const allRows = flattenRows(model)
+  const rendered = renderPatchYaml(model)
 
-const missing = requiredIds.filter((id) => !new RegExp(`^\\s*- id: ${id}\\s*$`, 'm').test(norm))
-assert(missing.length === 0, `missing patch entries: ${missing.join(', ')}`)
-for (const retired of ['coreutils-tool-schema-guard', 'coreutils-persona', 'coreutils-terminal-global', 'coreutils-terminal', 'coreutils-bash-sandbox', 'coreutils-bash-shell']) {
-  assert(leafBlocks(retired).length === 0, `retired component row still present: ${retired}`)
-}
-assert(count(/section: &plan-mode-instructions\b/g) === 1, 'patch must define one plan-mode anchor')
-assert(count(/section: \*plan-mode-instructions/g) === 2, 'patch must reuse plan-mode anchor twice')
-expectLeafCount('meteo-plan', 3)
-expectLeafCount('meteo-plan-api', 1)
-expectLeafCount('plan-mode', 3)
-expectLeafCount('meteo-native-registry', 2)
-assert(count(/name: dsh-meteo-plugin-kit\/native\/registry$/gm) === 2, 'native roots must remain preset-local')
-for (const id of ['standard', 'ptc', 'cordis', 'minimal']) {
-  const preset = norm.split(`- id: preset-${id}\n`)[1].split(/^-/m)[0]
-  const nativeRoot = /^      - id: meteo-native-registry\n        name: dsh-meteo-plugin-kit\/native\/registry$/m
-  assert(nativeRoot.test(preset) === (id === 'standard' || id === 'cordis'), `${id}: unexpected native registry placement`)
-  assert(!preset.includes('@deepseek-ai/dsh-tool-registry-native'), `${id}: duplicate native root`)
-  if (id === 'minimal') {
-    assert(!preset.includes('meteo-plan'), 'minimal must not take over review')
-    continue
+  const pwshRoot = model.find(entry => entry.id === 'pwsh-sandbox')
+  assert.deepEqual(pwshRoot, { id: 'pwsh-sandbox', name: '@deepseek-ai/dsh-pwsh-sandbox', disabled: false })
+
+  const rootInsert = model.find(entry => !entry.id && Array.isArray(entry.insert))
+  assert.ok(rootInsert, 'root insert block is required')
+  assert.equal(rootInsert.insert.some(entry => entry.id === 'meteo-bash-executor'), false)
+
+  const anchor = rootInsert.insert.find(entry => entry.id === KIT_MANIFEST.clientAnchor.patchId)
+  assert.deepEqual(anchor, {
+    id: KIT_MANIFEST.clientAnchor.patchId,
+    name: KIT_MANIFEST.packageName,
+    group: true,
+    config: [],
+  })
+
+  for (const retired of RETIRED_IDS) {
+    assert.equal(allRows.some(row => row.id === retired), false, `retired row id still present: ${retired}`)
   }
-  const group = preset.split('      - id: planning\n')[1].split(/^      - id:/m)[0]
-  assert(group.startsWith("        name: cordis:group\n        group: true\n        isolate:\n          planMode: true\n        config:\n          - id: plan-mode\n            name: '@deepseek-ai/dsh-plan-mode'\n"), `${id}: native controller must own planning`)
-  assert(group.match(/^          - id:/gm).length === 2, `${id}: unexpected controller or wrapper`)
-  assert(group.endsWith('          - id: meteo-plan\n            name: dsh-meteo-plugin-kit/plan\n            config:\n              mode: enhanced\n'), `${id}: enhanced review must sit beside the controller`)
-}
+  for (const pkg of REMOVED_PACKAGES) {
+    assert.equal(rendered.includes(pkg), false, `removed package referenced: ${pkg}`)
+  }
+  assert.equal(rendered.includes('workflowEngine'), false)
+  assert.equal(rendered.includes('persona-section'), false)
+  assert.equal(model.some(entry => entry.id === 'preset-chat'), false)
 
-expectLeafCount('tool-plugin-manager', 3).forEach((block) => assert(block.includes('profileContext'), 'profile plugin-manager tools must be gated by profileContext'))
-expectLeafCount('meteo-ptc-schema', 1).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/ptc['"]?/.test(block), 'PTC component must reference its exported module'))
-expectLeafCount('meteo-persona', 1).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/persona['"]?\s*$/.test(block), 'persona Host component must use its own entry so its row reads component metadata'))
-expectLeafCount('meteo-persona-client-anchor', 1).forEach((block) => {
-  assert(/name:\s*['"]?dsh-meteo-plugin-kit['"]?\s*$/m.test(block), 'client anchor must use the bare package name')
-  assert(/\bgroup:\s*true\b/.test(block), 'client anchor must stay hidden from the component list')
-  assert(/\bconfig:\s*\[\]\s*$/.test(block), 'client anchor group must have an empty entry list')
+  const expectedOrders = {
+    standard: 1,
+    ptc: 3,
+    minimal: 4,
+    cordis: 5,
+  }
+  const presets = model.filter(entry => entry.name === '@deepseek-ai/dsh-agent-preset')
+  assert.deepEqual(
+    Object.fromEntries(presets.map(entry => [entry.config.id, entry.config.order])),
+    expectedOrders,
+  )
+
+  let anchorDefs = 0
+  let anchorAliases = 0
+
+  for (const preset of presets) {
+    const id = preset.config.id
+    const plugins = preset.config.plugins
+    const hasNativeRoot = plugins.some(row => row.id === 'meteo-native-registry' && row.name === 'dsh-meteo-plugin-kit/native/registry')
+    assert.equal(hasNativeRoot, id === 'standard' || id === 'cordis', `${id}: unexpected native registry placement`)
+    assert.equal(plugins.some(row => row.name === '@deepseek-ai/dsh-tool-registry-native'), false)
+
+    if (id === 'minimal') {
+      assert.equal(plugins.some(row => row.id === 'planning'), false)
+      const persistent = plugins.find(row => row.id === 'persistent-shell')
+      assert.deepEqual(persistent.isolate, { terminals: true })
+      assert.ok(persistent.config.some(row => row.id === 'meteo-bash-terminal' && row.name === 'dsh-meteo-plugin-kit/bash/terminal'))
+      assert.ok(persistent.config.some(row => row.id === 'terminal-pwsh' && row.config.shellDialect === 'pwsh'))
+      assert.ok(persistent.config.some(row => row.id === 'persistent-pwsh' && row.config.backendType === 'coreutils-pwsh'))
+      continue
+    }
+
+    const pwshGroup = plugins.find(row => row.id === 'pwsh-shell')
+    const bashGroup = plugins.find(row => row.id === 'meteo-bash-shell')
+    assert.deepEqual(pwshGroup.isolate, { shell: true })
+    assert.deepEqual(bashGroup.isolate, { shell: true })
+    assert.ok(bashGroup.config.some(row => row.id === 'meteo-bash-executor' && row.name === 'dsh-meteo-plugin-kit/bash/executor'))
+    assert.ok(bashGroup.config.some(row => row.id === 'tool-bash' && row.name === '@deepseek-ai/dsh-tool-bash'))
+    assert.ok(pwshGroup.config.some(row => row.id === 'preset-pwsh-sandbox'))
+    assert.ok(pwshGroup.config.some(row => row.id === 'preset-tool-pwsh'))
+
+    const search = plugins.find(row => row.id === 'tool-fs-search')
+    assert.equal(search.name, id === 'ptc' ? 'dsh-meteo-plugin-kit/ptc/search' : '@deepseek-ai/dsh-tool-fs-search')
+    assert.equal(search.config.sampleOverCapGlobResults, false)
+
+    const ptcRegistry = plugins.find(row => row.id === 'tool-registry-ptc')
+    if (id === 'ptc') {
+      assert.equal(ptcRegistry?.name, 'dsh-meteo-plugin-kit/ptc/registry')
+    } else {
+      assert.equal(ptcRegistry, undefined)
+    }
+
+    const planning = plugins.find(row => row.id === 'planning')
+    assert.deepEqual(planning.isolate, { planMode: true })
+    assert.deepEqual(planning.config.map(row => row.id), ['plan-mode', 'meteo-plan'])
+    assert.equal(planning.config[0].name, '@deepseek-ai/dsh-plan-mode')
+    assert.equal(planning.config[1].name, 'dsh-meteo-plugin-kit/plan')
+    assert.equal(planning.config[1].config.mode, 'enhanced')
+
+    const section = planning.config[0].config.section
+    if (section.__yamlKind === 'anchor' && section.name === PLAN_MODE_ANCHOR) anchorDefs++
+    if (section.__yamlKind === 'alias' && section.name === PLAN_MODE_ANCHOR) anchorAliases++
+
+    const pluginManager = plugins.find(row => row.id === 'tool-plugin-manager')
+    assert.equal(pluginManager.disabled?.__yamlKind, 'js')
+    assert.match(pluginManager.disabled.code, /profileContext/)
+  }
+
+  assert.equal(anchorDefs, 1, 'plan-mode anchor must be defined once')
+  assert.equal(anchorAliases, 2, 'plan-mode anchor must be reused by remaining executable presets')
 })
-expectLeafCount('meteo-persona-section', 0)
-assert(!norm.includes('persona-section'), 'persona component must not add preset-local section overrides')
-expectLeafCount('meteo-bash-terminal-global', 1).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/bash\/terminal['"]?/.test(block), 'global terminal row must reference the Bash terminal backend'))
-expectLeafCount('meteo-bash-terminal', 1).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/bash\/terminal['"]?/.test(block), 'minimal must mount the Bash persistent terminal backend'))
-expectLeafCount('meteo-bash-executor', 3).forEach((block) => assert(/name:\s*['"]?dsh-meteo-plugin-kit\/bash\/executor['"]?/.test(block), 'preset executor rows must reference the Bash executor'))
-expectLeafCount('preset-pwsh-sandbox', 3)
-expectLeafCount('preset-tool-pwsh', 3)
-expectLeafCount('progress-updates', 3)
-expectLeafCount('tool-bash', 3).forEach((block) => assert(block.includes("'@deepseek-ai/dsh-tool-bash'"), 'tool-bash must be declared in each executable preset'))
-const ptcPreset = norm.slice(norm.indexOf('- id: preset-ptc\n'), norm.indexOf('- id: preset-minimal\n'))
-const [registry] = expectLeafCount('tool-registry-ptc', 1)
-assert(ptcPreset.includes(registry) && registry.includes('name: dsh-meteo-plugin-kit/ptc/registry'), 'ptc must mount the session-aware registry')
-const searchAdapter = 'dsh-meteo-plugin-kit/ptc/search'
-assert(count(/name: dsh-meteo-plugin-kit\/ptc\/search$/gm) === 1, 'search adapter must be mounted once')
-for (const block of expectLeafCount('tool-fs-search', 3)) {
-  const expected = ptcPreset.includes(block) ? searchAdapter : '@deepseek-ai/dsh-tool-fs-search'
-  assert(block.includes(`name: ${expected}`) || block.includes(`name: '${expected}'`), `wrong search plugin: ${block}`)
-  assert(block.includes('sampleOverCapGlobResults: false'), 'search must retain the preset glob ordering')
-}
-expectLeafCount('terminal-pwsh', 1).forEach((block) => {
-  assert(block.includes('backendType: coreutils-pwsh') && block.includes('shellDialect: pwsh'), 'minimal must register one native pwsh terminal backend')
-})
-expectLeafCount('persistent-pwsh', 1).forEach((block) => assert(block.includes('backendType: coreutils-pwsh'), 'minimal must expose one persistent pwsh tool'))
-
-assert(count(/^\s+- id: meteo-bash-shell\n\s+name: cordis:group\n\s+group: true\n\s+isolate:\n\s+shell: true/gm) === 3, 'Bash executor must run in a preset-local shell isolation group')
-assert(count(/^\s+- id: pwsh-shell\n\s+name: cordis:group\n\s+group: true\n\s+isolate:\n\s+shell: true/gm) === 3, 'pwsh executor must run in a separate preset-local shell isolation group')
-assert(!/^- insert:\n\s+- id: meteo-bash-executor/m.test(norm), 'Bash executor must not be inserted in the root scope')
-assert(!/^\s+workflowEngine\s*:/m.test(norm), 'preset overrides must not declare removed workflowEngine isolation')
-assert(leafBlocks('delegation').length === 0, 'preset overrides must keep subagent rows top-level without the retired delegation group')
-for (const pkg of removedPackages) {
-  assert(!text.includes(pkg), `patch must not reference removed package ${pkg}`)
-}
-assert(!/^- id: preset-chat\b/m.test(norm), 'the chat preset carries no shell row and must not be overridden')
-
-const orders = [...norm.matchAll(/^- id: (preset-[a-z]+)\n\s+name: '@deepseek-ai\/dsh-agent-preset'\n\s+config:\n\s+id: [a-z]+\n\s+order: (\d+)/gm)].map((m) => [m[1], Number(m[2])])
-const expectedOrders = [['preset-standard', 1], ['preset-ptc', 3], ['preset-minimal', 4], ['preset-cordis', 5]]
-assert(orders.length === expectedOrders.length, `expected ${expectedOrders.length} preset overrides, found ${orders.length}`)
-for (const [id, order] of expectedOrders) {
-  const found = orders.find(([name]) => name === id)
-  assert(found !== undefined, `missing preset override ${id}`)
-  assert(found[1] === order, `${id} must use roster order ${order}, found ${found[1]}`)
-}
-
-console.log(JSON.stringify({ requiredIds, orders: Object.fromEntries(orders), removedPackagesChecked: removedPackages.length }, null, 2))

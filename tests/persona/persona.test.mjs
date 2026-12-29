@@ -314,9 +314,23 @@ test('persona HTTP handler validates requests and maps document operations', asy
   const read = await invokePersonaHttp(handler, { body: JSON.stringify({ action: 'read', id: 'default' }) })
   assert.equal(read.status, 200)
   assert.equal(read.headers['cache-control'], 'no-store')
-  assert.equal(read.payload.ok, true)
+  assert.equal(read.headers['x-content-type-options'], 'nosniff')
   assert.equal(read.payload.result.origin, 'bundled')
   assert.equal(read.payload.result.revision, null)
+
+  const deniedGuest = await invokePersonaHttp(handler, {
+    body: JSON.stringify({ action: 'list' }),
+    peer: { principal: { kind: 'guest' } },
+  })
+  assert.equal(deniedGuest.status, 403)
+  assert.equal(deniedGuest.payload.error.code, 'denied')
+
+  const deniedMissingPeer = await invokePersonaHttp(handler, {
+    body: JSON.stringify({ action: 'list' }),
+    peer: undefined,
+  })
+  assert.equal(deniedMissingPeer.status, 403)
+  assert.equal(deniedMissingPeer.payload.error.code, 'denied')
   const initialList = await invokePersonaHttp(handler, { body: JSON.stringify({ action: 'list' }) })
   assert.equal(initialList.status, 200)
   assert.deepEqual(initialList.payload.result, [
@@ -392,7 +406,7 @@ test('persona HTTP handler validates requests and maps document operations', asy
     body: 'x'.repeat(PERSONA_API_BODY_LIMIT + 1),
   })
   assert.equal(oversized.status, 413)
-  assert.equal(oversized.payload.error.code, 'request')
+  assert.equal(oversized.payload.error.code, 'payload-too-large')
   assert.deepEqual(warnings, [])
 })
 
@@ -891,11 +905,13 @@ test('reload does not swallow unrelated ownership errors', async (t) => {
   await assert.rejects(apply(host.ctx, { personaDir }), (error) => error === failure)
 })
 
-async function invokePersonaHttp(handler, {
-  method = 'POST',
-  contentType = 'application/json',
-  body = '{}',
-} = {}) {
+async function invokePersonaHttp(handler, options = {}) {
+  const {
+    method = 'POST',
+    contentType = 'application/json',
+    body = '{}',
+  } = options
+  const peer = Object.hasOwn(options, 'peer') ? options.peer : { principal: { kind: 'owner' } }
   const request = Readable.from([Buffer.from(body)])
   request.method = method
   request.headers = {
@@ -920,7 +936,7 @@ async function invokePersonaHttp(handler, {
         }
       },
     }
-    handler(request, response).catch(reject)
+    handler(request, response, peer).catch(reject)
   })
 }
 

@@ -3,10 +3,8 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { PlanError, checkRevision, copyInheritedPlan, isValidPlan, pinPlan, planFiles, readPin, readPlan, requirePlan, withPlanLock } from './artifacts.js'
 import { readComments, saveComments } from './comments.js'
 import { createDecisionRecord, renderDecisionNotice } from './prompt.js'
-import { DECISION_SOURCE, planById } from './protocol.js'
+import { DECISION_SOURCE, PLAN_PHASES, planById } from './protocol.js'
 import { pinned } from './projection.js'
-
-export const actionsByAgent = new WeakMap()
 
 function notice(decision, doc, feedback, requestId, implicit) {
   const record = createDecisionRecord(decision, doc, feedback, requestId, implicit)
@@ -20,7 +18,7 @@ function notice(decision, doc, feedback, requestId, implicit) {
 }
 
 function pending(state) {
-  return state.view.phase === 'pending_approval' && !state.active && !state.queue
+  return state.view.phase === PLAN_PHASES.pendingApproval && !state.active && !state.queue
 }
 
 async function snapshot(session, state, planId) {
@@ -44,12 +42,27 @@ async function snapshot(session, state, planId) {
     doc = await readPlan(files)
   }
   const last = history.at(-1)
-  const feedback = pinned(view) || view.phase === 'revision_requested'
-    ? last : await readComments(files, doc, last?.version ?? -1)
+  const feedback = pinned(view) || view.phase === PLAN_PHASES.revisionRequested
+    ? last
+    : await readComments(files, doc, last?.version ?? -1)
   const { version, comments, instruction } = feedback
   const { phase, queued, submitted, exitReady, turn } = view
-  return { planId, phase, queued, submitted, exitReady, turn, ...doc, path: files.path, diverged, history, version, comments, instruction,
-    valid: isValidPlan(doc) }
+  return {
+    planId,
+    phase,
+    queued,
+    submitted,
+    exitReady,
+    turn,
+    ...doc,
+    path: files.path,
+    diverged,
+    history,
+    version,
+    comments,
+    instruction,
+    valid: isValidPlan(doc),
+  }
 }
 
 export function createActions(ctx, stateOf) {
@@ -65,8 +78,8 @@ export function createActions(ctx, stateOf) {
       if (request.action === 'snapshot') {
         const doc = await snapshot(agent.session, state, request.planId)
         const known = request.known
-        if (known && !doc.diverged && !doc.exitReady && doc.revision === known.revision && doc.version === known.version &&
-            doc.phase === known.phase && doc.queued === known.queued) return null
+        if (known && !doc.diverged && !doc.exitReady && doc.revision === known.revision && doc.version === known.version
+            && doc.phase === known.phase && doc.queued === known.queued) return null
         return doc
       }
       const { view, history, queue } = state
@@ -116,8 +129,8 @@ export function createActions(ctx, stateOf) {
     const decision = await next()
     if (signal.aborted || decision.kind === 'reject' || ctx.agents.get(agent.id) !== agent || !pending(stateOf(agent))) return decision
     if (ctx.planMode.get(agent).pending === true) return decision
-    const index = decision.messages.findIndex(message => message.source.kind === 'user' &&
-      message.content.some(block => block.type === 'text' && block.text.trim()))
+    const index = decision.messages.findIndex(message => message.source.kind === 'user'
+      && message.content.some(block => block.type === 'text' && block.text.trim()))
     if (index < 0) return decision
     return withPlanLock(agent.id, async () => {
       const state = stateOf(agent)
@@ -135,8 +148,8 @@ export function createActions(ctx, stateOf) {
         ctx.logger.warn('Implicit plan approval blocked: %s', error.message)
         return decision
       }
-      if (signal.aborted || !pending(stateOf(agent)) || ctx.agents.get(agent.id) !== agent ||
-          ctx.planMode.get(agent).pending === true) return decision
+      if (signal.aborted || !pending(stateOf(agent)) || ctx.agents.get(agent.id) !== agent
+          || ctx.planMode.get(agent).pending === true) return decision
       const messages = [...decision.messages]
       messages.splice(index, 0, message)
       return { ...decision, messages }

@@ -1,37 +1,72 @@
 import { z } from 'zod'
 import { feedbackSchema, revisionSchema } from './comments.js'
-import { DECISION_SOURCE } from './protocol.js'
+import { DECISION_SOURCE, PLAN_MUTATION_TOOLS, PLAN_PHASES, PLAN_PROJECTION_KEY, PLAN_TOOLS } from './protocol.js'
 
 const receipt = z.strictObject({
-  planId: z.uuidv4(), sessionId: z.string().regex(/^[\w-]+$/), revision: revisionSchema, title: z.string(),
-  operation: z.enum(['plan_file_write', 'plan_file_edit', 'plan_file_submit']),
+  planId: z.uuidv4(),
+  sessionId: z.string().regex(/^[\w-]+$/),
+  revision: revisionSchema,
+  title: z.string(),
+  operation: z.enum(PLAN_MUTATION_TOOLS),
 })
 const decisionSchema = feedbackSchema.extend({
   decision: z.enum(['approve', 'revise']),
-  requestId: z.uuidv4(), planId: z.uuidv4(), revision: revisionSchema, version: z.int().nonnegative(),
-  title: z.string(), implicit: z.boolean(),
+  requestId: z.uuidv4(),
+  planId: z.uuidv4(),
+  revision: revisionSchema,
+  version: z.int().nonnegative(),
+  title: z.string(),
+  implicit: z.boolean(),
 })
 const planSchema = z.strictObject({
-  phase: z.enum(['drafting', 'pending_approval', 'revision_requested', 'approved_executing', 'execution_ended', 'withdrawn']),
-  planId: z.uuidv4().nullable(), title: z.string(), revision: revisionSchema.nullable(),
-  queued: z.uuidv4().nullable(), submitted: z.boolean(), exitReady: z.boolean(), turn: z.int().nonnegative().nullable(),
+  phase: z.enum(Object.values(PLAN_PHASES)),
+  planId: z.uuidv4().nullable(),
+  title: z.string(),
+  revision: revisionSchema.nullable(),
+  queued: z.uuidv4().nullable(),
+  submitted: z.boolean(),
+  exitReady: z.boolean(),
+  turn: z.int().nonnegative().nullable(),
 })
 const viewSchema = planSchema.extend({ previous: z.record(z.string(), planSchema) })
 const stateSchema = z.strictObject({
-  active: z.boolean(), entered: z.boolean(), owner: z.string().nullable(), view: viewSchema,
+  active: z.boolean(),
+  entered: z.boolean(),
+  owner: z.string().nullable(),
+  view: viewSchema,
   previousReviews: z.record(z.uuidv4(), z.strictObject({ owner: z.string(), history: z.array(decisionSchema) })),
-  outer: z.string().nullable(), calls: z.array(z.strictObject({ id: z.string(), name: z.string() })),
-  queue: decisionSchema.nullable(), queuedAt: z.strictObject({
-    target: z.enum(['next-step', 'next-turn']), index: z.int().nonnegative(),
-  }).nullable(), history: z.array(decisionSchema),
+  outer: z.string().nullable(),
+  calls: z.array(z.strictObject({ id: z.string(), name: z.string() })),
+  queue: decisionSchema.nullable(),
+  queuedAt: z.strictObject({
+    target: z.enum(['next-step', 'next-turn']),
+    index: z.int().nonnegative(),
+  }).nullable(),
+  history: z.array(decisionSchema),
 })
 
 function initial() {
   return {
-    active: false, entered: false, owner: null, outer: null, calls: [], queue: null, queuedAt: null, history: [],
+    active: false,
+    entered: false,
+    owner: null,
+    outer: null,
+    calls: [],
+    queue: null,
+    queuedAt: null,
+    history: [],
     previousReviews: {},
-    view: { phase: 'withdrawn', planId: null, title: '', revision: null, queued: null,
-      submitted: false, exitReady: false, turn: null, previous: {} },
+    view: {
+      phase: PLAN_PHASES.withdrawn,
+      planId: null,
+      title: '',
+      revision: null,
+      queued: null,
+      submitted: false,
+      exitReady: false,
+      turn: null,
+      previous: {},
+    },
   }
 }
 
@@ -40,11 +75,11 @@ function update(state, changes) {
 }
 
 export function isDraft(view) {
-  return (view.phase === 'drafting' || view.phase === 'revision_requested') && !view.submitted
+  return (view.phase === PLAN_PHASES.drafting || view.phase === PLAN_PHASES.revisionRequested) && !view.submitted
 }
 
 export function pinned(view) {
-  return view.phase === 'approved_executing' || view.phase === 'execution_ended'
+  return view.phase === PLAN_PHASES.approvedExecuting || view.phase === PLAN_PHASES.executionEnded
 }
 
 function changeMode(state, active) {
@@ -55,15 +90,15 @@ function changeMode(state, active) {
     const next = initial()
     next.active = true
     next.entered = true
-    next.view.phase = 'drafting'
-    next.view.previous = { ...previous, [plan.turn]: { ...plan, phase: 'execution_ended' } }
+    next.view.phase = PLAN_PHASES.drafting
+    next.view.previous = { ...previous, [plan.turn]: { ...plan, phase: PLAN_PHASES.executionEnded } }
     next.previousReviews = { ...state.previousReviews, [plan.planId]: review }
     return next
   }
   if (active) {
-    return update({ ...state, active, entered: true }, { phase: 'drafting', submitted: false, exitReady: false, turn: null })
+    return update({ ...state, active, entered: true }, { phase: PLAN_PHASES.drafting, submitted: false, exitReady: false, turn: null })
   }
-  const phase = state.view.exitReady ? 'pending_approval' : 'withdrawn'
+  const phase = state.view.exitReady ? PLAN_PHASES.pendingApproval : PLAN_PHASES.withdrawn
   return update({ ...state, active, outer: null }, { phase, submitted: false, exitReady: false })
 }
 
@@ -82,8 +117,8 @@ function resultOf(state, event) {
   const parsed = receipt.safeParse(data.meta?.meteoPlanFile)
   if (!parsed.success || parsed.data.operation !== call.name || (nested && data.name !== call.name)) return settled
   const { planId, revision, title, sessionId } = parsed.data
-  if (state.view.planId ? state.view.planId !== planId : call.name !== 'plan_file_write') return settled
-  const submitted = call.name === 'plan_file_submit'
+  if (state.view.planId ? state.view.planId !== planId : call.name !== PLAN_TOOLS.write) return settled
+  const submitted = call.name === PLAN_TOOLS.submit
   const outer = submitted && nested ? data.rootCallId : null
   return update({ ...settled, owner: sessionId, outer }, { planId, revision, title, submitted })
 }
@@ -105,7 +140,7 @@ function track(state, message, admitted, placement = null) {
   const packet = parseDecision(message)
   if (!packet || packet.planId !== state.view.planId || state.history.some(item => item.requestId === packet.requestId)) return state
   const approving = packet.decision === 'approve'
-  if (approving ? state.view.phase !== 'pending_approval' : !state.active) return state
+  if (approving ? state.view.phase !== PLAN_PHASES.pendingApproval : !state.active) return state
   if (!admitted) {
     if (packet.implicit) return state
     if (state.queue) {
@@ -120,20 +155,25 @@ function track(state, message, admitted, placement = null) {
     return state
   }
   return update({ ...state, queue: null, queuedAt: null, history: [...state.history, packet] }, {
-    phase: approving ? 'approved_executing' : 'revision_requested',
-    title: packet.title, revision: packet.revision, queued: null,
+    phase: approving ? PLAN_PHASES.approvedExecuting : PLAN_PHASES.revisionRequested,
+    title: packet.title,
+    revision: packet.revision,
+    queued: null,
   })
 }
 
 export const projection = {
-  key: 'meteoPlanFile', stateVersion: 5, stateSchema, init: initial,
+  key: PLAN_PROJECTION_KEY,
+  stateVersion: 5,
+  stateSchema,
+  init: initial,
   apply(state, event) {
     const { type, data } = event
     switch (type) {
       case 'plan/mode': return changeMode(state, data.active)
       case 'tool/call':
       case 'tool/ptc-dispatch-start': {
-        if (!state.active || !['plan_file_write', 'plan_file_edit', 'plan_file_submit'].includes(data.name)) return state
+        if (!state.active || !PLAN_MUTATION_TOOLS.includes(data.name)) return state
         const id = type === 'tool/call' ? data.callId : data.subCallId
         return { ...state, calls: [...state.calls, { id, name: data.name }] }
       }
@@ -159,7 +199,7 @@ export const projection = {
       case 'turn/end': {
         let next = state
         if (next.queue && !next.queuedAt) next = clearQueue(next)
-        if (next.view.phase === 'approved_executing') return update(next, { phase: 'execution_ended' })
+        if (next.view.phase === PLAN_PHASES.approvedExecuting) return update(next, { phase: PLAN_PHASES.executionEnded })
         if (!next.view.submitted) return next
         if (next.outer || data.reason.kind !== 'completed') {
           return update({ ...next, outer: null }, { submitted: false, exitReady: false })

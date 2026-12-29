@@ -1,42 +1,23 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire, registerHooks } from 'node:module'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { createMemoryAgent, loadDshHost, withHostPeerResolution } from '../helpers/dsh-host.mjs'
 
-if (!process.env.DSH_INSTALL_DIR) throw new Error('Run this check from the DSH Desktop environment')
-const anchor = pathToFileURL(path.join(process.env.DSH_INSTALL_DIR, 'package.json'))
-const host = createRequire(anchor)
+const { anchor, host } = loadDshHost()
 const { Context } = host('@deepseek-ai/cordis')
-const { ArraySessionData, SessionDataService } = host('@deepseek-ai/dsh-session-data')
-const { buildSessionHeader } = host('@deepseek-ai/dsh-session')
-const { Session } = host('@deepseek-ai/dsh-session-store')
+const { SessionDataService } = host('@deepseek-ai/dsh-session-data')
 const { setSandboxMode } = host('@deepseek-ai/dsh-sandbox-policy')
-const { createScope, scopeTarget } = host('@deepseek-ai/dsh-scope')
+const { scopeTarget } = host('@deepseek-ai/dsh-scope')
 const { ToolStep } = host('@deepseek-ai/dsh-tools/pipeline')
 const ptc = host('@deepseek-ai/dsh-tool-registry-ptc')
 
-// Resolve this checkout's peer imports from Desktop without installing into the user's profile.
-const peers = registerHooks({
-  resolve(name, context, next) {
-    if (name.startsWith('@deepseek-ai/') && context.parentURL?.includes('/components/ptc/')) {
-      return next(name, { ...context, parentURL: anchor.href })
-    }
-    return next(name, context)
-  },
-})
-const search = await import('dsh-meteo-plugin-kit/ptc/search')
-const registry = await import('dsh-meteo-plugin-kit/ptc/registry')
-peers.deregister()
+const { search, registry } = await withHostPeerResolution(anchor, async () => ({
+  search: await import('dsh-meteo-plugin-kit/ptc/search'),
+  registry: await import('dsh-meteo-plugin-kit/ptc/registry'),
+}))
 
 const ctx = new Context()
-function createAgent(id, events = []) {
-  const header = buildSessionHeader(id, { cwd: process.cwd() })
-  const data = new ArraySessionData({ header, events: [...events], inheritedEventCount: 0 }, ctx.get('sessionData'))
-  const agent = { id, session: Session.fromData(data, { mode: events.length ? 'restore' : 'create' }) }
-  agent.ctx = createScope(ctx, agent).ctx
-  return agent
-}
+const createAgent = (id, events = []) => createMemoryAgent(host, ctx, { id, events })
 
 async function declaration(agent) {
   const tools = ctx.get('tools')
@@ -52,7 +33,9 @@ async function declaration(agent) {
 
 async function runCode(agent, id, args) {
   const { results } = await ctx.tools.execute({
-    agent, toolStep: ToolStep.capture(ctx.tools, agent), signal: AbortSignal.timeout(15000),
+    agent,
+    toolStep: ToolStep.capture(ctx.tools, agent),
+    signal: AbortSignal.timeout(15000),
     calls: [{ type: 'tool-call', id, name: 'run_code', arguments: JSON.stringify(args) }],
   })
   return results[0].result
@@ -88,7 +71,8 @@ async function checkHostPolicy(agent, other, full, restricted) {
     if (exec.name === 'glob' && exec.parent) return 'Nested glob denied by scoped guard'
   })
   const denied = await runCode(restored, 'ptc-guard', {
-    host: 'local', description: 'Check nested guard enforcement',
+    host: 'local',
+    description: 'Check nested guard enforcement',
     code: `await tools.glob({ pattern: '*.java', path: ${JSON.stringify(dir)} })`,
   })
   release()
@@ -117,7 +101,6 @@ try {
   const restricted = await declaration(other)
   await nativeRoot.dispose()
   await ctx.plugin(registry)
-
   assert.deepEqual(ctx.tools.getAll().map(tool => tool.name), ['run_code'])
   assert.deepEqual(await declaration(agent), restricted)
   assert.ok(restricted.entry.parameters.properties.sandbox_permissions)
@@ -128,9 +111,11 @@ try {
   assert.equal(full.sdk, restricted.sdk)
   const { code: codeParam, description, timeoutMs } = restricted.entry.parameters.properties
   assert.deepEqual(full.entry.parameters, {
-    ...restricted.entry.parameters, properties: { code: codeParam, description, timeoutMs },
+    ...restricted.entry.parameters,
+    properties: { code: codeParam, description, timeoutMs },
   })
   assert.deepEqual(full.entry.parameters.required, ['code', 'description'])
+  assert.notEqual(full.entry.description, restricted.entry.description)
   assert.doesNotMatch(full.entry.description, /escalation|Request wider access/)
   assert.match(full.entry.description, /current directory/)
   assert.deepEqual(await declaration(other), restricted)
@@ -142,7 +127,9 @@ try {
   const invalid = await runCode(agent, 'ptc-invalid', { ...validation, justification: 'unpaired' })
   assert.equal(invalid.error.info.code, 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
   const unavailable = await runCode(other, 'ptc-restricted', {
-    ...validation, sandbox_permissions: 'workspace-write', justification: 'Check that approval is required.',
+    ...validation,
+    sandbox_permissions: 'workspace-write',
+    justification: 'Check that approval is required.',
   })
   assert.equal(unavailable.error.info.code, 'SANDBOX_ESCALATION_UNAVAILABLE')
 

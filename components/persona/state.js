@@ -1,11 +1,15 @@
 import { z } from 'zod'
-import { PERSONA_ID_PATTERN, isValidPersonaId } from './document.js'
+import { isValidPersonaId } from './document.js'
+import {
+  COMMAND_NAME,
+  PERSONA_ID_PATTERN,
+  PERSONA_SECTION_NAME,
+  PROJECTION_KEY,
+  STATE_VERSION,
+  SUPPORTED_PRESETS,
+} from './protocol.js'
 
-export const PROJECTION_KEY = 'coreutilsPersona'
-export const COMMAND_NAME = 'coreutils-persona'
-export const PERSONA_SECTION_NAME = 'deployment:persona-prefix'
-export const SUPPORTED_PRESETS = Object.freeze(['standard', 'ptc', 'cordis'])
-export const STATE_VERSION = 4
+export { COMMAND_NAME, PERSONA_SECTION_NAME, PROJECTION_KEY, STATE_VERSION, SUPPORTED_PRESETS }
 
 export function parsePersonaCommandArgs(rawInput) {
   const trimmed = (rawInput || '').trim()
@@ -26,7 +30,7 @@ export function parsePersonaCommandArgs(rawInput) {
     }
     return { action: 'select', personaId: tokens[1] }
   }
-  throw new Error('Usage: /coreutils-persona on [id] | off | select <id>')
+  throw new Error(`Usage: /${COMMAND_NAME} on [id] | off | select <id>`)
 }
 
 export function initPersonaState(header) {

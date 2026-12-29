@@ -1,10 +1,10 @@
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { kitDataPath } from '../../shared/identity.js'
 import { PersonaCatalog } from './catalog.js'
 import { createPersonaHttpHandler, PERSONA_API_PATH } from './http.js'
 import { PersonaOperations } from './operations.js'
-import { resolveUserPersonaDir } from './paths.js'
 import { createPersonaOverrideController } from './runtime.js'
 import { UserPersonaStore } from './store.js'
 import {
@@ -33,7 +33,7 @@ function resolveUserDir(rawDir) {
 
 export async function apply(ctx, config = {}) {
   const importedDir = resolveUserDir(config.personaDir)
-  const userDir = resolveUserPersonaDir()
+  const userDir = kitDataPath('personas')
   const store = new UserPersonaStore({ dir: userDir })
   store.ensureDir()
   const logger = ctx.logger('meteo-persona')

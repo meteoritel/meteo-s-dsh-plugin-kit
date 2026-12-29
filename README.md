@@ -16,26 +16,29 @@
 ```text
 dsh-meteo-plugin-kit/
 ├── package.json                 包身份、公开入口与发布内容
-├── cordis.patch.yml             DSH 挂载声明
-├── client/entry.js              Persona 与 Plan 共用的 Client 工厂
+├── kit.manifest.mjs             组件导出、客户端聚合与补丁装配的单一清单
+├── cordis.patch.yml             由装配脚本生成的 DSH 挂载声明
+├── assembly/                    上游预设基线、计划提示词模板与补丁渲染器
+├── client/anchor.js             包级裸入口 Client 发现锚点
 ├── dist/client.js               构建生成的 Web 入口
+├── shared/                      单向被依赖的薄共享内核（路径、原子文件、HTTP、客户端样式/可见性）
 ├── components/
 │   ├── bash/                    执行器、终端后端、运行时解析与显示文案
-│   ├── ptc/                     原生与 PTC 注册表、声明裁剪、schema 归一化与搜索适配
-│   ├── persona/                 Host、Client 锚点、人格面板与内置人格
-│   └── plan/                    计划文件存储、会话投影、动作端点、审阅组件与客户端状态
-├── tests/                       按组件与装配契约组织的测试
+│   ├── tools/                   原生与 PTC 注册表、会话权限裁剪、schema 归一化与搜索适配
+│   ├── persona/                 Host、协议常量、客户端模块化面板/编辑器、双语字典与内置人格
+│   └── plan/                    计划文件存储、Cordis 动作桥接、会话投影、动作端点与客户端审阅
+├── tests/                       按组件、共享内核与装配契约组织的单元与宿主冒烟测试
 ├── locale/                      插件库的显示标题与简介
-└── scripts/                     运行时探测与开发辅助脚本
+└── scripts/                     构建、测试发现、上游预设漂移检测与运行时探测脚本
 ```
 
-`cordis.patch.yml` 是唯一的装配层。Bash 在预设的 Shell 隔离组中挂载，Plan 在各预设的 `planning` 隔离组中原生控制器之后挂载增强实现；`meteo-plan-api` 在根作用域提供认证的动作端点。工具 schema 归一化与 Persona 挂载在根作用域。`standard` 和 `cordis` 各自挂载原生工具注册表，`ptc` 单独挂载 `run_code` 和搜索适配器。
+`kit.manifest.mjs` 与 `assembly/` 是装配源，`cordis.patch.yml` 由 `npm run build` 生成。Bash 在预设的 Shell 隔离组中挂载，Plan 在各预设的 `planning` 隔离组中原生控制器之后挂载增强实现并通过 Cordis 内部服务与根作用域的 `meteo-plan-api` 通信。工具 schema 归一化与 Persona 挂载在根作用域。`standard` 和 `cordis` 各自挂载原生工具注册表，`ptc` 单独挂载 `run_code` 和搜索适配器。
 
-组件之间没有直接导入。Bash 通过 DSH 注册执行器和工具，PTC 调整共享工具注册表中的定义，Persona 向 Agent 作用域注册提示词段，Plan 通过会话投影、工具注册、计划控制器与认证 Web 路由工作。PTC 可能处理到 `bash` 的工具定义，但数据经过 DSH 注册表传递，不是模块依赖。
+业务组件之间没有直接导入，仅允许单向依赖 `shared/`。Bash 通过 DSH 注册执行器和工具，Tools 调整共享工具注册表中的定义，Persona 向 Agent 作用域注册提示词段，Plan 通过会话投影、工具注册、计划控制器、Cordis 桥接服务与认证 Web 路由工作。Tools 可能处理到 `bash` 的工具定义，但数据经过 DSH 注册表传递，不是模块依赖。
 
-DSH 从裸包名挂载的活动行发现 Client 产物。包根 `components/persona/anchor.js` 以 `group: true` 和空 `config` 挂载，只负责加载，不承载业务。`dsh-meteo-plugin-kit/client` 指向 `dist/client.js`，由同一个工厂使用宿主 React 注册 Persona 和 Plan。Persona 的 Host 入口是独立的 `meteo-persona` 行。
+DSH 从裸包名挂载的活动行发现 Client 产物。包根入口 `client/anchor.js` 以 `group: true` 和空 `config` 挂载，只负责加载，不承载业务。`dsh-meteo-plugin-kit/client` 指向 `dist/client.js`，构建脚本根据 `kit.manifest.mjs` 自动聚合 Persona 和 Plan 客户端安装器。Persona 的 Host 入口是独立的 `meteo-persona` 行。
 
-根 `locale/*.json` 提供插件库的标题与简介。各模块的 `locale` 子路径导出双语元数据；`./plan/locale/*.json` 还包含审阅界面文案。插件详情页的组件区只列顶层插入行，预设内的审阅开关不在这里。
+根 `locale/*.json` 提供插件库的标题与简介。各模块的 `locale` 子路径导出双语元数据；`./persona/locale/*.json` 与 `./plan/locale/*.json` 同时包含对应客户端界面文案。插件详情页的组件区只列顶层插入行，预设内的审阅开关不在这里。
 
 <a id="plan-review"></a>
 ## Markdown 计划文件审阅
@@ -313,10 +316,13 @@ echo "$DSH_COREUTILS_BASH"; command -v ls; ls --version
 仓库提供 Node.js 自检命令：
 
 ```bash
-npm test                         # 组件行为、装配契约与补丁校验
+npm run build                    # 生成 cordis.patch.yml 并构建 dist/client.js
+npm test                         # 自动发现并运行全部组件、共享内核与装配契约测试
 npm pack --dry-run               # 核对 Client 产物、Host 模块、补丁和双语资源
 npm run test:runtime             # 运行时解析与真实 Bash / Coreutils 执行
 npm run test:pwsh                # 原生 PowerShell 可用性自检
+npm run test:smoke               # 在 DSH Desktop 环境下运行全部宿主冒烟测试
+npm run check:upstream           # 对照本机 DSH 安装包检查上游预设基线漂移
 node scripts/probe.mjs           # 在受控 PATH 下探测 Bash 与 Coreutils
 ```
 
@@ -339,12 +345,13 @@ Bash 命令使用 Bash 语法及 Git Bash/MSYS2 的路径约定。Microsoft Core
 - `tests/native/runtime-smoke.mjs` — 在 DSH Desktop 的 Bash 中执行 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/native/runtime-smoke.mjs`。用内存会话对照宿主组装的原生声明，验证权限切换与恢复、工具可见性、主机参数、实际 Bash 调用、参数校验、守卫与审批。通过 DSH 具名程序注册表验证 `cua_run_code` 的声明，不操作桌面。
 - `tests/ptc/schema.test.mjs`、`tests/ptc/grep.test.mjs` — `run_code` 声明的会话隔离、外部 JSON Schema 归一化、字面量转义、参数互斥与正则兼容。
 - `tests/ptc/runtime-smoke.mjs` — 在 DSH Desktop 的 Bash 中执行 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs`。独立 Cordis 上下文使用内存会话对照原生声明和 SDK，验证权限切换、参数校验、无审批服务时的拒绝、主机参数、恢复提醒、嵌套守卫和实际 ripgrep 搜索，不修改 profile，也不连接远端主机。
-- `tests/persona/persona.test.mjs` — 人格文件解析、目录覆盖与热刷新、命令与投影折叠、Agent 作用域覆盖生命周期、插件装配与监听清理。
+- `tests/shared/shared.test.mjs` — 薄共享内核路径、异步原子写与串行锁、统一 HTTP 端点鉴权/信封与客户端辅助原语。
+- `tests/persona/persona.test.mjs`、`tests/persona/client-store.test.mjs` — 人格文件解析、目录覆盖与热刷新、命令与投影折叠、Agent 作用域覆盖生命周期、owner 鉴权、插件装配与客户端状态管理。
 - `tests/plan/*.test.mjs` — 计划文件与批注的原子持久化、摘要与并发锁、分叉复制隔离、锚点定位与重定位、GFM 渲染与浮层交互、`meteoPlanFile` 投影（日志往返、收件箱 claim/取消、PTC 外层结果、手动进退与新周期）以及客户端共享 store（延迟保存、并发输入、409 重锚、稳定 `requestId`、过期响应与释放）。
-- `tests/plan/runtime-smoke.mjs` — 在 DSH Desktop 的 Bash 执行 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/plan/runtime-smoke.mjs`。独立 Cordis Context 使用宿主控制器与工具流水线验证 `standard`、`cordis`、`ptc`：原生与增强工具/提示隔离、同程序连续写改提交、失败退出重试、HTTP 审阅与幂等、外部修改后的摘要与快照、隐式批准边界、孤立批注、按钮与文本竞态及 `steer` 失败恢复；Agent、会话、投影注册、HTTP 传输与恢复使用测试替身。真实 Gateway、多端权限、完整界面与重启恢复需在安装后单独验收。
-- `tests/assembly/bundle.test.mjs`、`tests/assembly/patch.test.mjs` — 包清单、公开入口、组件导入边界、Client 契约、显示资源和补丁结构。
+- `tests/plan/runtime-smoke.mjs` — 在 DSH Desktop 的 Bash 执行 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/plan/runtime-smoke.mjs`。独立 Cordis Context 使用宿主控制器与工具流水线验证 `standard`、`cordis`、`ptc`：原生与增强工具/提示隔离、Cordis 动作桥接生命周期、同程序连续写改提交、失败退出重试、HTTP 审阅与幂等、外部修改后的摘要与快照、隐式批准边界、孤立批注、按钮与文本竞态及 `steer` 失败恢复；Agent、会话、投影注册、HTTP 传输与恢复使用测试替身。真实 Gateway、多端权限、完整界面与重启恢复需在安装后单独验收。
+- `tests/assembly/bundle.test.mjs`、`tests/assembly/patch.test.mjs`、`tests/assembly/patch-host-smoke.mjs` — 清单与包导出对齐、单向依赖边界、双语词典校验、补丁生成一致性与真实 DSH 宿主 `applyPatches` 验证。
 - `scripts/probe.mjs` — 在受控 PATH 下探测 Bash 与 Coreutils。
-- `scripts/load-installed.mjs` — 使用 `DSH_PROFILE_DIR` 从已安装 profile 加载 Bash 执行器入口。
+- `scripts/load-installed.mjs` — 使用 `DSH_PROFILE_DIR` 从已安装 profile 遍历验证全部 Host 导出入口。
 
 ## 开源协议
 

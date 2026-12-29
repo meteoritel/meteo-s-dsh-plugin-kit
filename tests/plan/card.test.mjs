@@ -50,7 +50,7 @@ const props = {
 function cardButton(input) {
   let card = TurnTail(input)
   while (typeof card.type === 'function') card = card.type(card.props)
-  return card.props.children[1]
+  return card
 }
 
 test('pending plan shows an entry card in the matching turn location', () => {

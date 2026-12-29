@@ -1,14 +1,8 @@
-import { PLAN_API, relocate } from '../protocol.js'
+import { postJson } from '../../../shared/client/http.js'
+import { watchPageVisibility } from '../../../shared/client/visibility.js'
+import { PLAN_API, PLAN_PHASES, relocate } from '../protocol.js'
 
-async function request(payload) {
-  const response = await fetch(new URL(PLAN_API.slice(1), document.baseURI), {
-    method: 'POST', credentials: 'same-origin', cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-  })
-  const body = await response.json()
-  if (!response.ok) throw Object.assign(new Error(body.error), { code: body.error, latest: body.latest })
-  return body.result
-}
+const request = payload => postJson(PLAN_API, payload)
 
 export function createPlanStore(identity, send = request, onRelease) {
   const listeners = new Set()
@@ -21,6 +15,7 @@ export function createPlanStore(identity, send = request, onRelease) {
   let pendingFull = false
   let pendingLight = false
   let timer
+  let stopVisibility
   let disposed = false
   let releaseScheduled = false
 
@@ -34,20 +29,19 @@ export function createPlanStore(identity, send = request, onRelease) {
   }
 
   function visibleRefresh() {
-    if (!disposed && !document.hidden) void refresh(true)
+    if (!disposed && !(typeof document !== 'undefined' && document.hidden)) void refresh(true)
   }
 
   function startWatching() {
-    window.addEventListener('focus', visibleRefresh)
-    document.addEventListener('visibilitychange', visibleRefresh)
+    stopVisibility = watchPageVisibility(visibleRefresh)
     timer = setInterval(visibleRefresh, 15000)
   }
 
   function stopWatching() {
     clearInterval(timer)
     timer = undefined
-    window.removeEventListener('focus', visibleRefresh)
-    document.removeEventListener('visibilitychange', visibleRefresh)
+    stopVisibility?.()
+    stopVisibility = undefined
   }
 
   function publish(patch) {
@@ -63,7 +57,7 @@ export function createPlanStore(identity, send = request, onRelease) {
       return
     }
     const moved = base.revision !== saved.revision
-    const conflict = state.conflict || moved || base.version !== saved.version || saved.phase !== 'pending_approval'
+    const conflict = state.conflict || moved || base.version !== saved.version || saved.phase !== PLAN_PHASES.pendingApproval
     const comments = moved ? draft.comments.map(comment => relocate(comment, saved.content)) : draft.comments
     if (conflict) clearTimeout(debounce)
     publish({ saved, draft: { ...draft, comments }, conflict, error: error || (conflict ? 'conflict' : '') })
@@ -95,7 +89,8 @@ export function createPlanStore(identity, send = request, onRelease) {
           active = { light, generation }
           const { saved } = state
           const known = light && saved && !state.error && !saved.diverged && !saved.exitReady && saved.valid
-            ? { revision: saved.revision, version: saved.version, phase: saved.phase, queued: saved.queued } : undefined
+            ? { revision: saved.revision, version: saved.version, phase: saved.phase, queued: saved.queued }
+            : undefined
           try {
             const next = await send({ ...identity, action: 'snapshot', known })
             if (!disposed && generation === version && next) receive(next)
@@ -116,7 +111,7 @@ export function createPlanStore(identity, send = request, onRelease) {
   async function save() {
     clearTimeout(debounce)
     const { draft, saved, saving, conflict } = state
-    if (disposed || saving || conflict || !draft || !saved || saved.phase !== 'pending_approval' || saved.queued || !saved.valid) return
+    if (disposed || saving || conflict || !draft || !saved || saved.phase !== PLAN_PHASES.pendingApproval || saved.queued || !saved.valid) return
     if (draft.comments.some(item => !item.body.trim())) {
       publish({ error: 'emptyComment' })
       return
@@ -124,8 +119,13 @@ export function createPlanStore(identity, send = request, onRelease) {
     version++
     publish({ saving: true, error: '' })
     try {
-      const feedback = await send({ ...identity, action: 'save', feedback: draft,
-        expectedVersion: saved.version, revision: saved.revision })
+      const feedback = await send({
+        ...identity,
+        action: 'save',
+        feedback: draft,
+        expectedVersion: saved.version,
+        revision: saved.revision,
+      })
       if (disposed) return
       const pending = state.draft === draft ? null : state.draft
       publish({ saved: { ...saved, ...feedback, revision: saved.revision }, draft: pending, saving: false })
@@ -140,7 +140,7 @@ export function createPlanStore(identity, send = request, onRelease) {
 
   function change(fields) {
     const { saved, draft, sending } = state
-    if (disposed || sending || !saved || saved.phase !== 'pending_approval' || saved.queued || !saved.valid) return
+    if (disposed || sending || !saved || saved.phase !== PLAN_PHASES.pendingApproval || saved.queued || !saved.valid) return
     clearTimeout(debounce)
     const previous = draft || saved
     const next = { comments: previous.comments, instruction: previous.instruction, ...fields }
@@ -154,7 +154,7 @@ export function createPlanStore(identity, send = request, onRelease) {
     if (disposed || sending || saving || draft || !saved || saved.queued) return
     if (action === 'retryExit') {
       if (!saved.exitReady) return
-    } else if (saved.phase !== 'pending_approval' || !saved.valid || state.conflict) {
+    } else if (saved.phase !== PLAN_PHASES.pendingApproval || !saved.valid || state.conflict) {
       return
     }
     const stamp = `${action}:${saved.revision}:${saved.version}`
@@ -162,9 +162,9 @@ export function createPlanStore(identity, send = request, onRelease) {
     version++
     publish({ sending: true, error: '' })
     try {
-      const fields = action === 'retryExit' ? {} : {
-        requestId: attempt.requestId, revision: saved.revision, expectedVersion: saved.version,
-      }
+      const fields = action === 'retryExit'
+        ? {}
+        : { requestId: attempt.requestId, revision: saved.revision, expectedVersion: saved.version }
       await send({ ...identity, action, ...fields })
       if (disposed) return
       publish({ sending: false })
@@ -191,9 +191,12 @@ export function createPlanStore(identity, send = request, onRelease) {
         }
       }
     },
-    refresh, change, save, act,
+    refresh,
+    change,
+    save,
+    act,
     retry() {
-      if (disposed || !state.saved || state.saved.phase !== 'pending_approval' || !state.saved.valid) return
+      if (disposed || !state.saved || state.saved.phase !== PLAN_PHASES.pendingApproval || !state.saved.valid) return
       publish({ conflict: false })
       return save()
     },

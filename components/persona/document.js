@@ -1,7 +1,7 @@
 import path from 'node:path'
+import { PERSONA_FORMAT_VERSION, PERSONA_ID_PATTERN } from './protocol.js'
 
-export const PERSONA_ID_PATTERN = /^[a-z0-9-]+$/
-export const PERSONA_FORMAT_VERSION = 1
+export { PERSONA_FORMAT_VERSION, PERSONA_ID_PATTERN }
 
 const USER_FIELDS = new Set(['schema_version', 'id', 'name', 'description'])
 
@@ -59,11 +59,7 @@ function readFrontmatter(source, filePath, fields, rawFields) {
     rawFields.add(match[1])
   }
 
-  return {
-    lines,
-    closingIndex,
-    fields,
-  }
+  return { lines, closingIndex, fields }
 }
 
 function buildPersona(fields, lines, closingIndex, filePath, fallbackId) {

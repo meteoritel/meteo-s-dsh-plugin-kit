@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { nativeDeclarations } from '../../components/ptc/permissions.js'
+import { nativeDeclarations } from '../../components/tools/permissions.js'
 
 function pair(subject) {
   return {

@@ -1,19 +1,38 @@
 import { isDeepStrictEqual } from 'node:util'
 
-// DSH appends the program guidance separately from the Node runtime's state notice.
-const escalationGuidance = ' A sandbox escalation approves this complete program and its nested tool calls for one execution only.'
-  + ' Request wider access only after evidence of a denial. Earlier effects may already have completed: inspect them before explicitly retrying.'
-  + ' Programs are never replayed automatically.'
-const escalationState = ' Approved sandbox escalations use a fresh environment and discard its variables afterward.'
-const pipeDenial = 'That EPERM is the documented boundary: do not retry the command another way — '
-const pipeAlternative = 'restructure it to avoid capturing output.'
+const PIPE_DENIAL = 'That EPERM is the documented boundary: do not retry the command another way — '
+const PIPE_ALTERNATIVE = 'restructure it to avoid capturing output.'
+
+// Host-appended escalation guidance sentences stripped when the session already has danger-full-access.
+export const ESCALATION_DESCRIPTION_RULES = Object.freeze({
+  program: Object.freeze([
+    Object.freeze({
+      search: ' A sandbox escalation approves this complete program and its nested tool calls for one execution only.'
+        + ' Request wider access only after evidence of a denial. Earlier effects may already have completed: inspect them before explicitly retrying.'
+        + ' Programs are never replayed automatically.',
+      replace: '',
+    }),
+    Object.freeze({
+      search: ' Approved sandbox escalations use a fresh environment and discard its variables afterward.',
+      replace: '',
+    }),
+  ]),
+  command: Object.freeze([
+    Object.freeze({
+      search: `${PIPE_DENIAL}escalate the exact command once or ${PIPE_ALTERNATIVE}`,
+      replace: `${PIPE_DENIAL}${PIPE_ALTERNATIVE}`,
+    }),
+  ]),
+})
 
 function projectDescription(description, family) {
-  if (family === 'program') return description.replace(escalationGuidance, '').replace(escalationState, '')
-  if (family === 'command') {
-    return description.replace(`${pipeDenial}escalate the exact command once or ${pipeAlternative}`, pipeDenial + pipeAlternative)
+  const rules = ESCALATION_DESCRIPTION_RULES[family]
+  if (!rules) return description
+  let projected = description
+  for (const { search, replace } of rules) {
+    projected = projected.replace(search, replace)
   }
-  return description
+  return projected
 }
 
 export function hasFullAccess(ctx, scope) {

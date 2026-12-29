@@ -1,7 +1,8 @@
 import Schema from '@deepseek-ai/schemastery'
 import { scopeChainOf, scopeOf } from '@deepseek-ai/dsh-scope'
-import { actionsByAgent, createActions } from './actions.js'
+import { createActions } from './actions.js'
 import { copyInheritedPlan, withPlanLock } from './artifacts.js'
+import { PLAN_BRIDGE_SERVICE } from './bridge.js'
 import { projection } from './projection.js'
 import { planning } from './prompt.js'
 import { installTools } from './tools.js'
@@ -24,7 +25,6 @@ export async function apply(ctx, config) {
     if (!dispose) return
     dispose()
     bound.delete(agent)
-    if (actionsByAgent.get(agent) === actions) actionsByAgent.delete(agent)
   }
 
   function exit(agent) {
@@ -41,9 +41,12 @@ export async function apply(ctx, config) {
       return
     }
     if (bound.has(agent)) return
-    const dispose = agent.ctx.get('tools').restrict({ deny: ['exit_plan_mode'] })
-    bound.set(agent, dispose)
-    actionsByAgent.set(agent, actions)
+    const releaseTools = agent.ctx.get('tools').restrict({ deny: ['exit_plan_mode'] })
+    const releaseBridge = ctx.get(PLAN_BRIDGE_SERVICE)?.register(agent, actions)
+    bound.set(agent, () => {
+      releaseBridge?.()
+      releaseTools()
+    })
     refresh(agent)
     if (agent.session.inheritedEventCount) {
       try {
@@ -61,7 +64,9 @@ export async function apply(ctx, config) {
 
   const policyOrder = ctx.systemPrompt.getSectionOrder('PLAN_POLICY')
   ctx.systemPrompt.section({
-    name: 'plan:policy', order: policyOrder, interpolate: false,
+    name: 'plan:policy',
+    order: policyOrder,
+    interpolate: false,
     retirement: 'Plan mode rules no longer apply.',
     text({ agent }) {
       if (!agent || agent.session.header.origin === 'subagent') return ''
@@ -71,8 +76,11 @@ export async function apply(ctx, config) {
     },
   })
   ctx.systemPrompt.section({
-    name: 'plan:status', order: policyOrder + 1, interpolate: false,
-    retirement: 'Plan mode is inactive.', replacement: '',
+    name: 'plan:status',
+    order: policyOrder + 1,
+    interpolate: false,
+    retirement: 'Plan mode is inactive.',
+    replacement: '',
     text({ agent }) {
       if (!agent || agent.session.header.origin === 'subagent') return ''
       const { active, pending } = ctx.planMode.get(agent)
@@ -101,5 +109,7 @@ export async function apply(ctx, config) {
   ctx.effect(() => () => {
     for (const agent of bound.keys()) unbind(agent)
   })
-  for (const agent of ctx.agents.list()) await bind(agent).catch(error => ctx.logger.warn('Plan binding failed: %s', error.message))
+  for (const agent of ctx.agents.list()) {
+    await bind(agent).catch(error => ctx.logger.warn('Plan binding failed: %s', error.message))
+  }
 }

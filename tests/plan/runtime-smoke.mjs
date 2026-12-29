@@ -1,28 +1,19 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { createRequire, registerHooks } from 'node:module'
 import path from 'node:path'
 import { Readable } from 'node:stream'
-import { pathToFileURL } from 'node:url'
 import { anchorAt } from '../../components/plan/protocol.js'
+import { loadDshHost, withHostPeerResolution } from '../helpers/dsh-host.mjs'
 
-const anchor = pathToFileURL(path.join(process.env.DSH_INSTALL_DIR, 'package.json'))
-const host = createRequire(anchor)
+const { anchor, host } = loadDshHost()
 const { Context } = host('@deepseek-ai/cordis')
 const { createScope, scopeOf, scopeTarget } = host('@deepseek-ai/dsh-scope')
 const { ToolStep } = host('@deepseek-ai/dsh-tools/pipeline')
 const { default: Plan } = host('@deepseek-ai/dsh-plan-mode')
-const peers = registerHooks({
-  resolve(name, context, next) {
-    if (name.startsWith('@deepseek-ai/') && context.parentURL?.includes('/components/plan/')) {
-      return next(name, { ...context, parentURL: anchor.href })
-    }
-    return next(name, context)
-  },
-})
-const meteo = await import('../../components/plan/index.js')
-const api = await import('../../components/plan/http.js')
-peers.deregister()
+const { meteo, api } = await withHostPeerResolution(anchor, async () => ({
+  meteo: await import('../../components/plan/index.js'),
+  api: await import('../../components/plan/http.js'),
+}))
 
 async function run(presetName) {
   const ptc = presetName === 'ptc'
@@ -208,9 +199,9 @@ async function run(presetName) {
     assert.match(await status(), /Plan mode is inactive/)
     assert.equal(wakes, 0)
     assert.ok(!(await boundary()).messages.some(item => item.source.kind === 'meteo-plan'))
-    assert.equal((await request('snapshot', {}, 'guest')).error, 'denied')
+    assert.equal((await request('snapshot', {}, 'guest')).error.code, 'denied')
     workspaceRegistry.archivedSessionIds.push(id)
-    assert.equal((await request('snapshot')).error, 'denied')
+    assert.equal((await request('snapshot')).error.code, 'denied')
     workspaceRegistry.archivedSessionIds.pop()
     const { result: snapshot } = await request('snapshot')
     assert.equal(snapshot.content, '# Draft\nalpha gamma')
@@ -218,7 +209,7 @@ async function run(presetName) {
     const comment = { id: crypto.randomUUID(), ...anchorAt(snapshot.content, 8, 13), body: 'clarify', status: 'open', createdAt: now, updatedAt: now }
     const save = { revision: snapshot.revision, expectedVersion: 0, feedback: { comments: [comment], instruction: 'Focus' } }
     assert.equal((await request('save', save)).result.version, 1)
-    assert.equal((await request('save', save)).error, 'conflict')
+    assert.equal((await request('save', save)).error.code, 'conflict')
     const action = { revision: snapshot.revision, expectedVersion: 1, requestId: crypto.randomUUID() }
     const [first, second] = await Promise.all([request('revise', action), request('revise', action)])
     assert.deepEqual(first, second)
@@ -239,7 +230,7 @@ async function run(presetName) {
     assert.equal(fresh.comments.length, 0)
     await writeFile(fresh.path, '# External\nnew')
     const stale = await request('approve', { revision: fresh.revision, expectedVersion: fresh.version, requestId: crypto.randomUUID() })
-    assert.equal(stale.error, 'stale')
+    assert.equal(stale.error.code, 'stale')
     if (ptc) {
       const approval = { revision: stale.latest.revision, expectedVersion: fresh.version, requestId: crypto.randomUUID() }
       assert.equal((await request('approve', approval)).result.requestId, approval.requestId)
@@ -303,9 +294,9 @@ async function run(presetName) {
     assert.equal(previous.phase, 'execution_ended')
     assert.equal(previous.content, '# External\nnew')
     assert.equal(previous.history.at(-1).decision, 'approve')
-    assert.equal((await request('save', { ...save, planId })).error, 'expired')
-    assert.equal((await request('approve', { ...action, planId })).error, 'expired')
-    assert.equal((await request('snapshot', { planId: crypto.randomUUID() })).error, 'expired')
+    assert.equal((await request('save', { ...save, planId })).error.code, 'expired')
+    assert.equal((await request('approve', { ...action, planId })).error.code, 'expired')
+    assert.equal((await request('snapshot', { planId: crypto.randomUUID() })).error.code, 'expired')
 
     const attachment = { role: 'user', source: { kind: 'user' }, content: [{ type: 'image', data: 'AA==' }] }
     const noticeOnly = { id: 'notice', role: 'user', source: { kind: 'plan-mode', form: 'notice', summary: 'switch' },
@@ -379,7 +370,7 @@ async function run(presetName) {
     assert.ok(!renderedNotice.includes(packet.planId))
     const raced = await request('approve', { revision: orphan.revision, expectedVersion: orphan.version,
       requestId: crypto.randomUUID() })
-    assert.equal(raced.error, 'busy')
+    assert.equal(raced.error.code, 'busy')
     assert.equal(wakes, wakesBeforeRace)
     assert.equal(replay().queue, null)
     for (const message of raceAccepted.messages) session.append('user/message', message)
@@ -404,7 +395,7 @@ async function run(presetName) {
     const failedRevise = await request('revise', { revision: retrySnapshot.revision,
       expectedVersion: retrySnapshot.version, requestId: crypto.randomUUID() })
     failSteer = false
-    assert.equal(failedRevise.error, 'unavailable')
+    assert.equal(failedRevise.error.code, 'unavailable')
     assert.equal(controller.get(agent).active, false)
     assert.equal(replay().view.phase, 'withdrawn')
     assert.equal(replay().queue, null)
@@ -413,6 +404,7 @@ async function run(presetName) {
     controller.set(agent, true)
     await plugin.dispose()
     assert.ok(registered('exit_plan_mode'))
+    assert.equal((await request('snapshot', { planId: retrySnapshot.planId })).error.code, 'expired')
     await scoped.dispose()
     await preset.dispose()
     console.log(presetName, 'native, file tools, exit retry, HTTP review, replay and pin passed')

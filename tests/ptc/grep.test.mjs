@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { withLiteralGrep } from '../../components/ptc/grep.js'
+import { withLiteralGrep } from '../../components/tools/grep.js'
 
 const original = Object.freeze({
   name: 'grep',

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { withSessionPermissions } from '../../components/ptc/run-code.js'
-import { normalizeJsonSchema } from '../../components/ptc/schema.js'
+import { withSessionPermissions } from '../../components/tools/run-code.js'
+import { normalizeJsonSchema } from '../../components/tools/schema.js'
 
 test('run_code selects stable declarations by session without mutating the shared entry', () => {
   const fields = Object.freeze({ code: {}, description: {}, sandbox_permissions: {}, justification: {} })

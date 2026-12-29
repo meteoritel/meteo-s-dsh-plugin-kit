@@ -1,6 +1,7 @@
-import crypto from 'node:crypto'
 import fs from 'node:fs'
+import { mkdir, readFile, unlink } from 'node:fs/promises'
 import path from 'node:path'
+import { atomicWrite, createKeyedLock, sha256 } from '../../shared/fs.js'
 import {
   formatUserPersonaMarkdown,
   isValidPersonaId,
@@ -9,11 +10,7 @@ import {
 } from './document.js'
 import { PersonaOperationError } from './errors.js'
 
-function revisionOf(source) {
-  return crypto.createHash('sha256').update(source, 'utf8').digest('hex')
-}
-
-function readExisting(filePath) {
+function readExistingSync(filePath) {
   try {
     return fs.readFileSync(filePath, 'utf8')
   } catch (error) {
@@ -22,10 +19,41 @@ function readExisting(filePath) {
   }
 }
 
+async function readExisting(filePath) {
+  try {
+    return await readFile(filePath, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+function assertExpectedRevision(existing, target, id, expectedRevision) {
+  if (expectedRevision === null) {
+    if (existing !== null) {
+      throw new PersonaOperationError('conflict', `A user persona file already exists: ${id}`)
+    }
+    return
+  }
+  if (existing === null) {
+    throw new PersonaOperationError('conflict', `User persona file no longer exists: ${id}`)
+  }
+  let currentRevision
+  try {
+    currentRevision = sha256(existing)
+    parseUserPersonaMarkdown(existing, target)
+  } catch {
+    throw new PersonaOperationError('conflict', `User persona file changed on disk: ${id}`)
+  }
+  if (currentRevision !== expectedRevision) {
+    throw new PersonaOperationError('conflict', `User persona file changed on disk: ${id}`)
+  }
+}
+
 export class UserPersonaStore {
   constructor({ dir }) {
     this.dir = dir
-    this.queue = Promise.resolve()
+    this.withLock = createKeyedLock()
   }
 
   ensureDir() {
@@ -41,10 +69,10 @@ export class UserPersonaStore {
 
   readUserDocument(id) {
     const filePath = this.targetPath(id)
-    const source = readExisting(filePath)
+    const source = readExistingSync(filePath)
     if (source === null) return null
     const doc = parseUserPersonaMarkdown(source, filePath)
-    return { doc, revision: revisionOf(source), source }
+    return { doc, revision: sha256(source), source }
   }
 
   save(draft, expectedRevision) {
@@ -59,10 +87,7 @@ export class UserPersonaStore {
     if (expectedRevision !== null && typeof expectedRevision !== 'string') {
       return Promise.reject(new PersonaOperationError('invalid', 'expectedRevision must be null or a content revision'))
     }
-
-    const operation = this.queue.then(() => this.writeDocument(normalized, source, expectedRevision))
-    this.queue = operation.then(() => undefined, () => undefined)
-    return operation
+    return this.withLock(normalized.id, () => this.writeDocument(normalized, source, expectedRevision))
   }
 
   delete(id, expectedRevision) {
@@ -72,84 +97,33 @@ export class UserPersonaStore {
     if (typeof expectedRevision !== 'string' || expectedRevision.length === 0) {
       return Promise.reject(new PersonaOperationError('invalid', 'expectedRevision must be a content revision'))
     }
-
-    const operation = this.queue.then(() => this.removeDocument(id, expectedRevision))
-    this.queue = operation.then(() => undefined, () => undefined)
-    return operation
+    return this.withLock(id, () => this.removeDocument(id, expectedRevision))
   }
 
-  writeDocument(doc, source, expectedRevision) {
+  async writeDocument(doc, source, expectedRevision) {
     const target = this.targetPath(doc.id)
-    const existing = readExisting(target)
+    const existing = await readExisting(target)
+    assertExpectedRevision(existing, target, doc.id, expectedRevision)
 
-    if (expectedRevision === null) {
-      if (existing !== null) {
-        throw new PersonaOperationError('conflict', `A user persona file already exists: ${doc.id}`)
-      }
-    } else {
-      if (existing === null) {
-        throw new PersonaOperationError('conflict', `User persona file no longer exists: ${doc.id}`)
-      }
-      let currentRevision
-      try {
-        currentRevision = revisionOf(existing)
-        parseUserPersonaMarkdown(existing, target)
-      } catch {
-        throw new PersonaOperationError('conflict', `User persona file changed on disk: ${doc.id}`)
-      }
-      if (currentRevision !== expectedRevision) {
-        throw new PersonaOperationError('conflict', `User persona file changed on disk: ${doc.id}`)
-      }
-    }
+    await mkdir(this.dir, { recursive: true, mode: 0o700 })
+    await atomicWrite(target, source, async () => {
+      assertExpectedRevision(await readExisting(target), target, doc.id, expectedRevision)
+    })
 
-    this.ensureDir()
-    const tempPath = path.join(this.dir, `.${doc.id}.${crypto.randomUUID()}.tmp`)
-    try {
-      const fd = fs.openSync(tempPath, 'wx', 0o600)
-      try {
-        fs.writeFileSync(fd, source, 'utf8')
-        fs.fsyncSync(fd)
-      } finally {
-        fs.closeSync(fd)
-      }
-      fs.renameSync(tempPath, target)
-    } catch (error) {
-      try {
-        fs.unlinkSync(tempPath)
-      } catch {
-        // Preserve the write failure; leftover .tmp files are not persona documents.
-      }
-      throw error
-    }
-
-    const filePath = target
     return {
-      doc: Object.freeze({ ...doc, filePath }),
+      doc: Object.freeze({ ...doc, filePath: target }),
       origin: 'user',
-      revision: revisionOf(source),
+      revision: sha256(source),
     }
   }
 
-  removeDocument(id, expectedRevision) {
+  async removeDocument(id, expectedRevision) {
     const target = this.targetPath(id)
-    const existing = readExisting(target)
-    if (existing === null) {
-      throw new PersonaOperationError('conflict', `User persona file no longer exists: ${id}`)
-    }
-
-    let currentRevision
-    try {
-      currentRevision = revisionOf(existing)
-      parseUserPersonaMarkdown(existing, target)
-    } catch {
-      throw new PersonaOperationError('conflict', `User persona file changed on disk: ${id}`)
-    }
-    if (currentRevision !== expectedRevision) {
-      throw new PersonaOperationError('conflict', `User persona file changed on disk: ${id}`)
-    }
+    const existing = await readExisting(target)
+    assertExpectedRevision(existing, target, id, expectedRevision)
 
     try {
-      fs.unlinkSync(target)
+      await unlink(target)
     } catch (error) {
       if (error?.code === 'ENOENT') {
         throw new PersonaOperationError('conflict', `User persona file no longer exists: ${id}`)

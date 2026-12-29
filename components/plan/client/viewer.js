@@ -1,4 +1,4 @@
-import { anchorAt } from '../protocol.js'
+import { anchorAt, PLAN_LIMITS } from '../protocol.js'
 import { locate, parseMarkdown } from './anchors.js'
 
 const commentableBlocks = new Set(['heading', 'paragraph', 'code', 'thematicBreak', 'table'])
@@ -278,7 +278,7 @@ export function createViewer(React) {
         }),
         readOnly ? h('p', null, body) : h('textarea', {
           className: 'mp-comment-input',
-          maxLength: 2000,
+          maxLength: PLAN_LIMITS.maxTextLength,
           ref: el => {
             if (!floating && claimed.has(id)) return
             if (el) inputs.current.set(id, el)
@@ -340,7 +340,7 @@ export function createViewer(React) {
       selected && !readOnly && h('div', { className: 'mp-comment-composer', style: spot ?? undefined },
         h('div', { className: 'mp-composer-quote' }, selected.quote),
         h('div', { className: 'mp-composer-box' },
-          h('textarea', { ref: composerInput, className: 'mp-comment-input', maxLength: 2000, rows: 2,
+          h('textarea', { ref: composerInput, className: 'mp-comment-input', maxLength: PLAN_LIMITS.maxTextLength, rows: 2,
             'aria-label': t('comment'), placeholder: t('comment'), value: draft,
             onChange: event => setDraft(event.target.value) })),
         h('div', { className: 'mp-composer-actions' },

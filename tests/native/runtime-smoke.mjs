@@ -1,32 +1,19 @@
 import assert from 'node:assert/strict'
-import { createRequire, registerHooks } from 'node:module'
-import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { createMemoryAgent, loadDshHost, withHostPeerResolution } from '../helpers/dsh-host.mjs'
 
-if (!process.env.DSH_INSTALL_DIR) throw new Error('Run this check from the DSH Desktop environment')
-const anchor = pathToFileURL(path.join(process.env.DSH_INSTALL_DIR, 'package.json'))
-const host = createRequire(anchor)
+const { anchor, host } = loadDshHost()
 const { Context } = host('@deepseek-ai/cordis')
-const { ArraySessionData, SessionDataService } = host('@deepseek-ai/dsh-session-data')
-const { buildSessionHeader } = host('@deepseek-ai/dsh-session')
-const { Session } = host('@deepseek-ai/dsh-session-store')
+const { SessionDataService } = host('@deepseek-ai/dsh-session-data')
 const { setSandboxMode } = host('@deepseek-ai/dsh-sandbox-policy')
 const { setApprovalPolicy } = host('@deepseek-ai/dsh-user-approval')
 const { createScope } = host('@deepseek-ai/dsh-scope')
 const { ToolStep } = host('@deepseek-ai/dsh-tools/pipeline')
 const { PtcToolRegistry } = host('@deepseek-ai/dsh-tool-registry-ptc')
 
-const peers = registerHooks({
-  resolve(name, context, next) {
-    if (name.startsWith('@deepseek-ai/') && context.parentURL?.includes('/components/')) {
-      return next(name, { ...context, parentURL: anchor.href })
-    }
-    return next(name, context)
-  },
-})
-const registry = await import('dsh-meteo-plugin-kit/native/registry')
-const { default: Bash } = await import('dsh-meteo-plugin-kit/bash/executor')
-peers.deregister()
+const { registry, Bash } = await withHostPeerResolution(anchor, async () => ({
+  registry: await import('dsh-meteo-plugin-kit/native/registry'),
+  Bash: (await import('dsh-meteo-plugin-kit/bash/executor')).default,
+}))
 
 async function mountTools(ctx, mode) {
   await ctx.plugin(SessionDataService)
@@ -49,20 +36,15 @@ async function mountTools(ctx, mode) {
   // The named program entry uses DSH's real program schema without connecting to a desktop.
   ctx.tools.include(new PtcToolRegistry(ctx, { name: 'cua_run_code', description: 'Run a computer program.' }))
   ctx.tools.register({
-    name: 'mcp_business', description: 'Explain a business decision.',
+    name: 'mcp_business',
+    description: 'Explain a business decision.',
     parameters: { type: 'object', properties: { sandbox_permissions: { type: 'string' }, justification: { type: 'string' } } },
     output: { schema: { type: 'string' }, render: () => [] },
     async execute() { return 'ok' },
   })
 }
 
-function createAgent(ctx, parent, id, events = []) {
-  const header = buildSessionHeader(id, { cwd: process.cwd() })
-  const data = new ArraySessionData({ header, events: [...events], inheritedEventCount: 0 }, ctx.get('sessionData'))
-  const agent = { id, session: Session.fromData(data, { mode: events.length ? 'restore' : 'create' }) }
-  agent.ctx = createScope(ctx, agent, { parent }).ctx
-  return agent
-}
+const createAgent = (ctx, parent, id, events = []) => createMemoryAgent(host, ctx, { id, parent, events })
 
 async function declarations(agent) {
   const tools = agent.ctx.get('tools')
@@ -90,10 +72,12 @@ function checkFullAccess(native, full) {
     assert.deepEqual(entry.parameters, { ...original.parameters, properties })
     if (entry.name === 'cua_run_code') {
       assert.match(original.description, /A sandbox escalation/)
+      assert.notEqual(entry.description, original.description)
       assert.match(entry.description, /current directory/)
       assert.doesNotMatch(entry.description, /escalation|Request wider access/)
       assert.ok(properties.timeoutMs)
     } else if (entry.name === 'pwsh') {
+      assert.match(original.description, /escalate the exact command once or /)
       assert.equal(entry.description, original.description.replace('escalate the exact command once or ', ''))
     } else {
       assert.equal(entry.description, original.description)
@@ -104,7 +88,9 @@ function checkFullAccess(native, full) {
 async function execute(agent, name, args, step) {
   const tools = agent.ctx.get('tools')
   const { results } = await tools.execute({
-    agent, toolStep: step ?? ToolStep.capture(tools, agent), signal: AbortSignal.timeout(15000),
+    agent,
+    toolStep: step ?? ToolStep.capture(tools, agent),
+    signal: AbortSignal.timeout(15000),
     calls: [{ type: 'tool-call', id: crypto.randomUUID(), name, arguments: JSON.stringify(args) }],
   })
   return results[0].result
@@ -116,6 +102,11 @@ async function checkExecution(agent, restricted) {
   const ok = await execute(agent, 'bash', { ...command, host: 'local' })
   assert.equal(ok.isError, false, JSON.stringify(ok.content))
   assert.equal(ok.value.stdout.text, 'native-ok')
+  const confined = await execute(restricted, 'bash', { ...command, host: 'local' })
+  assert.equal(confined.isError, false, JSON.stringify(confined.content))
+  assert.equal(confined.value.sandbox.mode, 'read-only')
+  assert.ok(confined.value.sandbox.enforcement, 'confined execution must stamp sandbox enforcement facts')
+
   const invalid = await execute(agent, 'bash', { ...command, sandbox_permissions: 'workspace-write', justification: '' })
   assert.equal(invalid.error.info.code, 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
   const unpaired = await execute(agent, 'pwsh', { ...command, justification: 'unpaired' })
@@ -127,7 +118,9 @@ async function checkExecution(agent, restricted) {
 
   restricted.session.append('turn/start', { turn: 1 })
   const rejected = await execute(restricted, 'bash', {
-    ...command, sandbox_permissions: 'workspace-write', justification: 'Check the approval decision.',
+    ...command,
+    sandbox_permissions: 'workspace-write',
+    justification: 'Check the approval decision.',
   })
   restricted.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   assert.equal(rejected.error.info.code, 'SANDBOX_ESCALATION_REJECTED')
