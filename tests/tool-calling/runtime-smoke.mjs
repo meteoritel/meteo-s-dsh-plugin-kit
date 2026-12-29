@@ -44,15 +44,17 @@ async function mount(ctx, host, anchor, mode) {
   const ptc = mode === 'ptc'
   const { plugins } = buildPatchModel().find(row => row.id === `preset-${mode}`).config
   const registry = plugins.find(row => row.id === (ptc ? 'tool-registry-ptc' : 'meteo-native-registry'))
+  const files = plugins.find(row => row.id === 'tool-fs')
   const search = plugins.find(row => row.id === 'tool-fs-search')
   const kit = await withHostPeerResolution(anchor, async () => ({
     registry: await import(registry.name),
+    files: ptc ? await import(files.name) : host(files.name),
     search: ptc ? await import(search.name) : host(search.name),
     bash: (await import('dsh-meteo-plugin-kit/bash/executor')).default,
   }))
   if (ptc) await ctx.plugin(host('@deepseek-ai/dsh-ptc-runtime-node').default)
   await ctx.plugin(kit.registry)
-  await ctx.plugin(host('@deepseek-ai/dsh-tool-fs'), { readLimit })
+  await ctx.plugin(kit.files, { ...files.config, readLimit })
   await ctx.plugin(kit.search, search.config)
   await ctx.plugin(host('@deepseek-ai/dsh-shell-env'))
   const shell = ctx.isolate('shell')
@@ -85,13 +87,24 @@ async function exercise(ctx, host, mode, id, run) {
       assert.deepEqual(names, ['run_code'])
       assert.match(section('tools:ptc-only'), /run_code/)
       assert.match(sdk, /literal\?: string/)
+      assert.match(prompt.tools[0].description, /Do not use console\.\n\nAwait tools and cleanup/)
+      assert.match(prompt.tools[0].description, /\n\nUse await import\(\.\.\.\) for modules/)
+      assert.ok(sdk.includes(`Positive integer from 1 to ${readLimit}; defaults to ${readLimit}.`))
+      if (id === 'hidden') {
+        assert.doesNotMatch(sdk, /tools\.bash\b|For foreground results/)
+      } else {
+        assert.match(sdk, /const shell = await tools\.bash\(\{ description: 'Show current directory', command: 'pwd' \}\); inspect\(shell\)/)
+        assert.match(sdk, /For foreground results, check `exitCode`, `stdout` and `stderr`\. For background or promoted results, use `jobId`/)
+      }
     } else {
       assert.ok(!names.includes('run_code') && !sdk)
+      const { limit } = prompt.tools.find(tool => tool.name === 'read').parameters.properties
+      assert.equal(limit.description, `Maximum number of lines to return. Defaults to ${readLimit}.`)
     }
     const visible = name => ptc ? sdk.includes(`tools.${name}:`) : names.includes(name)
     for (const name of ['read', 'grep', 'glob', 'write', 'apply_patch']) assert.ok(visible(name), name)
     assert.equal(visible('bash'), id !== 'hidden')
-    return { toolStep, shell: visible('bash') }
+    return { toolStep, shell: visible('bash'), sdk }
   }
 
   async function execute(blocks) {
@@ -238,6 +251,42 @@ async function explore(check) {
   })
 }
 
+async function checkSdkPrograms(check) {
+  writeFileSync('README.md', 'intro\nsecond\nthird\nlast\n', { flag: 'wx' })
+  writeFileSync('package.json', '{}\n', { flag: 'wx' })
+  const trace = await check('sdk-examples', async ({ declare, program }) => {
+    const { sdk } = await declare()
+    const header = sdk.slice(0, sdk.indexOf('Program-only SDK bindings:'))
+    const examples = [...header.matchAll(/```js\n([\s\S]*?)\n```/g)].map(match => match[1])
+    const [read, batch, write, patch] = examples
+    assert.match(read, /const file = await tools\.read/)
+    assert.match(batch, /const results = await Promise\.all\([\s\S]*inspect\(\.\.\.results\)/)
+    assert.match(write, /const content = .*\.join\('\\n'\)\nconst saved = await tools\.write/)
+    assert.match(patch, /const input = .*\.join\('\\n'\)\nconst applied = await tools\.apply_patch/)
+    const run = async code => {
+      const result = await program(code)
+      assert.equal(result.isError, false, result.error?.message)
+      assert.ok(!result.value.outputTruncated)
+      return result.value.logs.join('\n')
+    }
+    const single = await run(read)
+    assert.match(single, /<path>[^\n]*README\.md<\/path>/)
+    assert.match(single, /1: intro\n2: second\n3: third[\s\S]*Use offset=4/)
+    const rendered = await run(batch)
+    assert.match(rendered, /<path>[^\n]*package\.json<\/path>[\s\S]*1: \{\}/)
+    assert.match(rendered, /<path>[^\n]*README\.md<\/path>[\s\S]*1: intro[\s\S]*Use offset=2/)
+    await run(write)
+    await run(patch)
+    assert.equal(readFileSync('notes.md', 'utf8'), '# Notes\n\nReady.\n')
+    assert.equal(readFileSync('note.txt', 'utf8'), 'Ready.\n')
+    const shell = header.match(/run_code\(\{ code: "(const shell = [^"]+)"/)
+    assert.ok(shell)
+    await run(shell[1])
+  })
+  assert.deepEqual(trace.operations.map(op => op.name), ['read', 'read', 'read', 'write', 'apply_patch', 'bash'])
+  assert.equal(trace.operations.at(-1).outcome, 'ok')
+}
+
 async function diagnostics(check, ptc) {
   writeFileSync('lines.txt', 'one\ntwo\nthree\nfour\n', { flag: 'wx' })
   const limit = await check('read-limit', async ({ call, rejected }) => {
@@ -252,6 +301,15 @@ async function diagnostics(check, ptc) {
   assert.equal(limit.operations.at(-1).code, 'INVALID_ARGS')
   assert.equal(limit.roots.at(-1).isError, !ptc)
   if (!ptc) return
+
+  const invalid = await check('read-integers', async ({ rejected }) => {
+    for (const field of ['offset', 'limit']) {
+      for (const value of [0, -1, 1.5]) await rejected('read', { file_path: day, [field]: value }, 'INVALID_ARGS')
+    }
+  })
+  assert.equal(invalid.operations.length, 6)
+  assert.ok(invalid.operations.every(op => op.outcome === 'tool-arguments'))
+  await checkSdkPrograms(check)
 
   for (const [stage, args] of [['outer-json', '{'], ['outer-arguments', '{}']]) {
     const trace = await check(stage, ({ execute }) => execute([{ name: 'run_code', arguments: args }]))
@@ -284,19 +342,37 @@ async function run(mode, group) {
   try {
     await mount(ctx, host, anchor, mode)
     if (group === 'write') {
-      await check('write', async ({ call }) => {
-        await call('write', { file_path: 'example.js', content: source })
+      await check('write', async ({ call, ptc, program }) => {
+        if (ptc) {
+          const result = await program([
+            `const content = ${JSON.stringify(source.split('\n'))}.join('\\n')`,
+            "const saved = await tools.write({ file_path: 'example.js', content })",
+            'inspect(saved)',
+          ].join('\n'))
+          assert.equal(result.isError, false, result.error?.message)
+        } else {
+          await call('write', { file_path: 'example.js', content: source })
+        }
         return readFileSync('example.js', 'utf8')
       })
     } else if (group === 'patch') {
-      await check('patch', async ({ call }) => {
+      await check('patch', async ({ call, ptc, program }) => {
         const before = await call('read', { file_path: 'example.js' })
         assert.equal(before.lines[0].text, 'placeholder')
-        const input = [
+        const lines = [
           '*** Begin Patch', '*** Update File: example.js', '@@', '-placeholder',
           ...source.slice(0, -1).split('\n').map(line => `+${line}`), '*** End Patch',
-        ].join('\n')
-        await call('apply_patch', { input })
+        ]
+        if (ptc) {
+          const result = await program([
+            `const input = ${JSON.stringify(lines)}.join('\\n')`,
+            'const applied = await tools.apply_patch({ input })',
+            'inspect(applied)',
+          ].join('\n'))
+          assert.equal(result.isError, false, result.error?.message)
+        } else {
+          await call('apply_patch', { input: lines.join('\n') })
+        }
         return readFileSync('example.js', 'utf8')
       })
     } else {

@@ -41,6 +41,7 @@ export const KIT_MANIFEST = Object.freeze({
         './ptc': './components/tools/schema-guard.js',
         './native/registry': './components/tools/native-registry.js',
         './ptc/registry': './components/tools/ptc-registry.js',
+        './ptc/fs': './components/tools/ptc-fs.js',
         './ptc/search': './components/tools/ptc-search.js',
       }),
       patch: Object.freeze({

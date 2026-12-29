@@ -11,7 +11,8 @@ const { scopeTarget } = host('@deepseek-ai/dsh-scope')
 const { ToolStep } = host('@deepseek-ai/dsh-tools/pipeline')
 const ptc = host('@deepseek-ai/dsh-tool-registry-ptc')
 
-const { search, registry } = await withHostPeerResolution(anchor, async () => ({
+const { filesPlugin, search, registry } = await withHostPeerResolution(anchor, async () => ({
+  filesPlugin: await import('dsh-meteo-plugin-kit/ptc/fs'),
   search: await import('dsh-meteo-plugin-kit/ptc/search'),
   registry: await import('dsh-meteo-plugin-kit/ptc/registry'),
 }))
@@ -19,9 +20,8 @@ const { search, registry } = await withHostPeerResolution(anchor, async () => ({
 const ctx = new Context()
 const createAgent = (id, events = []) => createMemoryAgent(host, ctx, { id, events })
 
-async function declaration(agent) {
+async function declaration(agent, toolStep = ToolStep.capture(agent.ctx.get('tools'), agent)) {
   const tools = ctx.get('tools')
-  const toolStep = ToolStep.capture(tools, agent)
   assert.ok(toolStep.declares(tools.get('run_code', agent)))
   const prompt = await ctx.get('systemPrompt').assemble({ agent, session: agent.session, scope: agent, toolStep })
   const sdk = prompt.sections.find(section => section.name === 'tools:sdk').text
@@ -29,6 +29,65 @@ async function declaration(agent) {
   assert.match(prompt.sections.find(section => section.name === 'tools:ptc-only').text, /`run_code`/)
   assert.deepEqual(prompt.tools.map(tool => tool.name), ['run_code'])
   return { entry: prompt.tools[0], sdk }
+}
+
+function declarations(sdk) {
+  const start = sdk.indexOf('Program-only SDK bindings:')
+  assert.notEqual(start, -1)
+  return sdk.slice(start)
+}
+
+function checkExamples() {
+  const string = { type: 'string' }
+  const object = (properties, required = []) => ({ type: 'object', properties, required })
+  const render = bindings => {
+    const tools = bindings.map(binding => ({ description: 'Tool arguments must be lossless JSON.', output: string, ...binding }))
+    const sdk = ptc.renderToolsSdk(tools)
+    const projected = registry.projectSdkInstructions(sdk, tools.map(tool => ({ ...tool, output: { schema: tool.output } })))
+    assert.equal(declarations(projected), declarations(sdk))
+    assert.match(projected, /Omit optional properties/)
+    assert.match(projected, /body of an async TypeScript function/)
+    return projected.slice(0, projected.indexOf('Program-only SDK bindings:'))
+  }
+  const bash = { command: string, description: string }
+  for (const required of [['command'], ['description', 'command']]) {
+    const sdk = render([{ name: 'bash', parameters: object(bash, required) }])
+    assert.match(sdk, /const shell = await tools\.bash\(.*command: 'pwd' \}\); inspect\(shell\)/)
+    assert.equal(sdk.includes("description: 'Show current directory'"), required.includes('description'))
+    assert.doesNotMatch(sdk, /tools\.read|exitCode/)
+  }
+  const incompatible = render([
+    { name: 'bash', parameters: object({ ...bash, command: { type: 'string', const: 'other' } }) },
+    { name: 'read', parameters: object({ file_path: { type: 'string', enum: ['other'] }, limit: { type: 'number' } }) },
+    { name: 'write', parameters: object({ file_path: string, content: string, extra: string }, ['extra']) },
+    { name: 'apply_patch', parameters: object({}) },
+    { name: 'read_image', parameters: object({}) },
+    { name: 'other-tool', parameters: object({}) },
+  ])
+  assert.doesNotMatch(incompatible, /tools\.(?:bash|read|write|apply_patch)\(/)
+  const single = render([{ name: 'read', parameters: object({ file_path: string }) }])
+  assert.match(single, /const file = await tools\.read/)
+  assert.doesNotMatch(single, /const results =/)
+  const sdk = ptc.renderToolsSdk([])
+  for (const anchor of ['Writing code for run_code', 'lossless JSON', 'line-numbered content', 'Program-only SDK bindings:']) {
+    const drift = sdk.replace(anchor, 'changed')
+    assert.notEqual(drift, sdk)
+    assert.equal(registry.projectSdkInstructions(drift, []), drift)
+  }
+}
+
+async function checkVisibility() {
+  const agent = createAgent('ptc-visibility')
+  const tools = agent.ctx.get('tools')
+  const step = ToolStep.capture(tools, agent)
+  const before = await declaration(agent, step)
+  assert.match(before.sdk, /const results = await Promise\.all/)
+  const release = tools.restrict({ deny: ['read', 'write', 'apply_patch'] })
+  assert.deepEqual(await declaration(agent, step), before)
+  const hidden = await declaration(agent)
+  assert.doesNotMatch(hidden.sdk, /tools\.(?:read|write|apply_patch)\b/)
+  release()
+  assert.deepEqual(await declaration(agent), before)
 }
 
 async function runCode(agent, id, args) {
@@ -39,6 +98,49 @@ async function runCode(agent, id, args) {
     calls: [{ type: 'tool-call', id, name: 'run_code', arguments: JSON.stringify(args) }],
   })
   return results[0].result
+}
+
+async function checkRead(agent, sdk) {
+  const read = ctx.tools.getRegistration('read')
+  const { offset, limit } = read.parameters.properties
+  assert.match(offset.description, /Positive integer, default 1/)
+  assert.match(limit.description, /from 1 to 2; defaults to 2/)
+  assert.ok(sdk.includes(limit.description))
+  const original = read.origin
+  assert.deepEqual(read, {
+    ...original, origin: original,
+    parameters: {
+      ...original.parameters,
+      properties: {
+        ...original.parameters.properties,
+        offset: { ...original.parameters.properties.offset, description: offset.description },
+        limit: { ...original.parameters.properties.limit, description: limit.description },
+      },
+    },
+  })
+  assert.notEqual(limit.description, original.parameters.properties.limit.description)
+  const file = path.join(dir, 'window.txt')
+  writeFileSync(file, 'hello\nworld\na\nb\nc\n')
+  const args = `file_path: ${JSON.stringify(file)}`
+  const window = await runCode(agent, 'ptc-window', {
+    description: 'Check byte and line caps',
+    code: [
+      `const first = await tools.read({ ${args} })`,
+      `const second = await tools.read({ ${args}, offset: first.lines.at(-1).number + 1, limit: 2 })`,
+      `const last = await tools.read({ ${args}, offset: 3 })`,
+      'inspect(first, second, last)',
+    ].join('\n'),
+  })
+  assert.equal(window.isError, false, window.error?.message)
+  const rendered = window.value.logs.join('\n')
+  assert.match(rendered, /1: hello[\s\S]*Output capped\. Showing lines 1-1\. Use offset=2/)
+  assert.match(rendered, /2: world/)
+  assert.match(rendered, /3: a\n4: b[\s\S]*Use offset=5/)
+  const invalid = await runCode(agent, 'ptc-over-limit', {
+    description: 'Check configured read limit enforcement', code: `await tools.read({ ${args}, limit: 3 })`,
+  })
+  assert.equal(invalid.isError, true)
+  assert.match(invalid.error.message, /less than or equal to 2/)
 }
 
 async function checkHostPolicy(agent, other, full, restricted) {
@@ -87,10 +189,12 @@ try {
   await ctx.plugin(SessionDataService)
   for (const name of [
     'session-projection', 'system-prompt', 'tools', 'fs-local', 'working-directory',
-    'subprocess-local', 'sandbox-local', 'sandbox-policy', 'ptc-runtime-node',
+    'subprocess-local', 'sandbox-local', 'sandbox-policy',
   ]) {
     await ctx.plugin(host(`@deepseek-ai/dsh-${name}`).default)
   }
+  await ctx.plugin(host('@deepseek-ai/dsh-ptc-runtime-node').default, { disableNodeApi: true })
+  await ctx.plugin(filesPlugin, { readLimit: 2, readMaxBytes: 6 })
   const registration = ctx.plugin(search, { sampleOverCapGlobResults: false })
   await registration
   const agent = createAgent('ptc-switch')
@@ -98,10 +202,22 @@ try {
   setSandboxMode(other.session, 'read-only')
   const nativeRoot = ctx.plugin(ptc)
   await nativeRoot
-  const restricted = await declaration(other)
+  const native = await declaration(other)
   await nativeRoot.dispose()
   await ctx.plugin(registry)
   assert.deepEqual(ctx.tools.getAll().map(tool => tool.name), ['run_code'])
+  const restricted = await declaration(other)
+  assert.deepEqual(restricted.entry, { ...native.entry, description: restricted.entry.description })
+  const sentences = text => text.split(/(?<=\.)\s+/).sort()
+  assert.deepEqual(sentences(restricted.entry.description), sentences(native.entry.description))
+  assert.match(restricted.entry.description, /Do not use console\.\n\nAwait tools and cleanup/)
+  assert.match(restricted.entry.description, /\n\nModule loading \(import, require, and module\)/)
+  assert.equal(declarations(restricted.sdk), declarations(native.sdk))
+  assert.match(restricted.sdk, /Omit optional properties/)
+  assert.match(restricted.sdk, /ToolCallError[\s\S]*toolName[\s\S]*message/)
+  assert.doesNotMatch(restricted.sdk, /inspect\(await tools\.read/)
+  checkExamples()
+  await checkVisibility()
   assert.deepEqual(await declaration(agent), restricted)
   assert.ok(restricted.entry.parameters.properties.sandbox_permissions)
   assert.ok(restricted.entry.parameters.properties.justification)
@@ -118,6 +234,7 @@ try {
   assert.notEqual(full.entry.description, restricted.entry.description)
   assert.doesNotMatch(full.entry.description, /escalation|Request wider access/)
   assert.match(full.entry.description, /current directory/)
+  await checkRead(agent, full.sdk)
   assert.deepEqual(await declaration(other), restricted)
   setSandboxMode(agent.session, 'workspace-write')
   assert.deepEqual(await declaration(agent), restricted)

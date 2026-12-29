@@ -122,6 +122,8 @@ test('patch model satisfies root, preset isolation, registry and safety invarian
     assert.ok(pwshGroup.config.some(row => row.id === 'preset-pwsh-sandbox'))
     assert.ok(pwshGroup.config.some(row => row.id === 'preset-tool-pwsh'))
 
+    const files = plugins.filter(row => row.id === 'tool-fs')
+    assert.deepEqual(files, [{ id: 'tool-fs', name: id === 'ptc' ? 'dsh-meteo-plugin-kit/ptc/fs' : '@deepseek-ai/dsh-tool-fs' }])
     const search = plugins.find(row => row.id === 'tool-fs-search')
     assert.equal(search.name, id === 'ptc' ? 'dsh-meteo-plugin-kit/ptc/search' : '@deepseek-ai/dsh-tool-fs-search')
     assert.equal(search.config.sampleOverCapGlobResults, false)

@@ -268,7 +268,7 @@
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
       - id: tool-fs
-        name: '@deepseek-ai/dsh-tool-fs'
+        name: dsh-meteo-plugin-kit/ptc/fs
       - id: tool-fs-search
         name: dsh-meteo-plugin-kit/ptc/search
         config:

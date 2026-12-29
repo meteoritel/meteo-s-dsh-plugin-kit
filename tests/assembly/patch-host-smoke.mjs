@@ -49,6 +49,10 @@ for (const id of ['standard', 'ptc', 'cordis']) {
   const preset = byId.get(`preset-${id}`)
   assert.ok(preset, `preset-${id} must exist`)
   const plugins = preset.config.plugins
+  const files = plugins.find(entry => entry.id === 'tool-fs')
+  assert.equal(files.name, id === 'ptc' ? 'dsh-meteo-plugin-kit/ptc/fs' : '@deepseek-ai/dsh-tool-fs')
+  const upstream = baseComposition.data.find(row => row.id === preset.id).config.plugins
+  assert.deepEqual(files.config, upstream.find(entry => entry.id === 'tool-fs').config)
   assert.ok(plugins.some(entry => entry.id === 'meteo-bash-shell' && entry.group === true), `${id}: missing meteo-bash-shell`)
   assert.ok(plugins.some(entry => entry.id === 'pwsh-shell' && entry.group === true), `${id}: missing pwsh-shell`)
   const planning = plugins.find(entry => entry.id === 'planning')

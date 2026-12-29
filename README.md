@@ -9,7 +9,7 @@
 | 组件 | 职责 | DSH 入口 |
 | --- | --- | --- |
 | Coreutils Bash 终端 | 解析 Git Bash、MSYS2 与 Microsoft Coreutils，提供一次性沙箱执行器和持久终端后端，并把 Bash 能力注入受支持预设；官方 PowerShell 保持可用。 | `dsh-meteo-plugin-kit/bash/executor`、`dsh-meteo-plugin-kit/bash/terminal` |
-| 工具声明与 PTC 修复 | 根据会话权限调整原生工具和 PTC 的 `run_code` 声明，归一化外部工具的 JSON Schema，为 PTC 的 `grep` 增加字面量搜索。 | `dsh-meteo-plugin-kit/native/registry`、`dsh-meteo-plugin-kit/ptc`、`dsh-meteo-plugin-kit/ptc/registry`、`dsh-meteo-plugin-kit/ptc/search` |
+| 工具声明与 PTC 修复 | 按会话权限调整工具声明，归一化外部工具的 JSON Schema，为 PTC 提供分步示例、读取范围说明和字面量搜索。 | `dsh-meteo-plugin-kit/native/registry`、`dsh-meteo-plugin-kit/ptc`、`dsh-meteo-plugin-kit/ptc/registry`、`dsh-meteo-plugin-kit/ptc/fs`、`dsh-meteo-plugin-kit/ptc/search` |
 | 人格提示词 | 管理人格文件、会话开关、命令、系统提示词覆盖与模型菜单面板。 | `dsh-meteo-plugin-kit/persona` |
 | 计划文件审阅 | 把会话计划保存为 Host 上可反复编辑的 Markdown 文件，提供会话尾部计划卡片、右侧审阅 Tab、段评和固定批准版本执行。 | `dsh-meteo-plugin-kit/plan`、`dsh-meteo-plugin-kit/plan/api` |
 
@@ -24,7 +24,7 @@ dsh-meteo-plugin-kit/
 ├── shared/                      单向被依赖的薄共享内核（路径、原子文件、HTTP、客户端样式/可见性）
 ├── components/
 │   ├── bash/                    执行器、终端后端、运行时解析与显示文案
-│   ├── tools/                   原生与 PTC 注册表、会话权限裁剪、schema 归一化与搜索适配
+│   ├── tools/                   原生与 PTC 注册表、会话权限裁剪、schema 归一化、读取与搜索适配
 │   ├── persona/                 Host、协议常量、客户端模块化面板/编辑器、双语字典与内置人格
 │   └── plan/                    计划文件存储、Cordis 动作桥接、会话投影、动作端点与客户端审阅
 ├── tests/                       按组件、共享内核与装配契约组织的单元与宿主冒烟测试
@@ -32,7 +32,7 @@ dsh-meteo-plugin-kit/
 └── scripts/                     构建、测试发现、上游预设漂移检测与运行时探测脚本
 ```
 
-`kit.manifest.mjs` 与 `assembly/` 是装配源，`cordis.patch.yml` 由 `npm run build` 生成。Bash 在预设的 Shell 隔离组中挂载，Plan 在各预设的 `planning` 隔离组中原生控制器之后挂载增强实现并通过 Cordis 内部服务与根作用域的 `meteo-plan-api` 通信。工具 schema 归一化与 Persona 挂载在根作用域。`standard` 和 `cordis` 各自挂载原生工具注册表，`ptc` 单独挂载 `run_code` 和搜索适配器。
+`kit.manifest.mjs` 与 `assembly/` 是装配源，`cordis.patch.yml` 由 `npm run build` 生成。Bash 在预设的 Shell 隔离组中挂载，Plan 在各预设的 `planning` 隔离组中原生控制器之后挂载增强实现并通过 Cordis 内部服务与根作用域的 `meteo-plan-api` 通信。工具 schema 归一化与 Persona 挂载在根作用域。`standard` 和 `cordis` 各自挂载原生工具注册表，`ptc` 单独挂载 `run_code`、读取和搜索适配器。
 
 业务组件之间没有直接导入，仅允许单向依赖 `shared/`。Bash 通过 DSH 注册执行器和工具，Tools 调整共享工具注册表中的定义，Persona 向 Agent 作用域注册提示词段，Plan 通过会话投影、工具注册、计划控制器、Cordis 桥接服务与认证 Web 路由工作。Tools 可能处理到 `bash` 的工具定义，但数据经过 DSH 注册表传递，不是模块依赖。
 
@@ -163,11 +163,29 @@ Microsoft Coreutils 提供 `ls`、`cat`、`grep`、`find` 等原生 Windows 工�
 - **PTC 模式 `ptc`**：仍只有 `run_code` 可直接调用，`code` 和 `description` 必填。`@deepseek-ai/dsh-tool-registry-ptc` 提供程序内工具 SDK、恢复提醒和嵌套调用权限检查。
 - **聊天模式 `chat` 和极简模式 `minimal`**：不挂载该原生注册表，保留各自的工具限制和持久 Shell 配置。
 
-注册表按 `sandboxPolicy.resolve({ session })` 返回的有效文件权限选择声明。切换权限后，下一步按新权限生成声明，同一预设的其他会话不受影响。只读（`read-only`）和工作区可写（`workspace-write`）保留原始声明，即使审批已关闭。没有会话或策略服务时也沿用原定义。
+注册表按 `sandboxPolicy.resolve({ session })` 返回的有效文件权限选择声明。切换权限后，下一步按新权限生成声明，同一预设的其他会话不受影响。只读（`read-only`）和工作区可写（`workspace-write`）保留原始权限字段与提权提示，即使审批已关闭。PTC 在这些会话中也会重排 Node 执行说明。没有会话或策略服务时，根入口沿用原定义。
 
 裁剪只改变模型看到的声明，不改写调用参数。模型若仍提交未声明的字段，DSH 会按原有规则校验、审批和执行，仍可能拒绝参数配对错误或理由为空的调用。
 
 ## PTC 工具
+
+### 在 run_code 中调用工具
+
+`code` 是程序字符串，`description` 是非空摘要。Node `scoped-repl` 的说明将语法、输出和清理放在前面，再说明文本构造、跨调用状态、环境与恢复。使用顶层 `await`，通过 `inspect` 展示结果。SDK 只为当步可见、参数兼容的工具生成示例。未设置的可选字段直接省略，显式传入 `undefined` 不符合无损 JSON 要求。
+
+独立只读调用可以并发；有依赖或会改变状态的操作按顺序等待。逐项展示原始结果可保留路径、行号和续读提示：
+
+```js
+const results = await Promise.all([
+  tools.read({ file_path: 'package.json', limit: 1 }),
+  tools.read({ file_path: 'README.md', limit: 1 }),
+])
+inspect(...results)
+```
+
+`dsh-meteo-plugin-kit/ptc/fs` 只调整 `read` 的参数说明。`offset` 和 `limit` 均为正整数，`offset` 默认从第 1 行开始，`limit` 的默认值和上限均为宿主配置的 `readLimit`。字节上限可能提前截断输出，续读时使用返回的 `offset` 提示或最后一行行号加一。
+
+写入正文或补丁时，先用逐行字符串数组 `.join('\n')` 构造 `content` 或 `input`，再传给工具。工具调用失败会抛出 `ToolCallError`；Bash 命令非零退出则需检查 `foreground` 结果的 `exitCode`、`stdout` 和 `stderr`。`background` 和 `promoted` 结果通过 `jobId` 跟进。
 
 ### grep 字面量搜索
 
@@ -334,7 +352,7 @@ Bash 命令使用 Bash 语法及 Git Bash/MSYS2 的路径约定。Microsoft Core
 
 `package.json` 声明 `engines.dsh: ^0.4.0-rc.1`、Cordis `~4.3.0`；Plan、LLM、Scope、工具与 Shell 等宿主 peer 范围以该清单为准。增强审阅针对 DSH Desktop `0.4.0-rc.1` 的 Web Client，使用原生 `planMode` 控制器、作用域工具限制、`sessionProjections`、`agent/pre-step`、`agent/status` 与认证 `webServer` 路由。声明的版本范围不等于所有版本都经过验证。
 
-预设补丁替换内置预设的完整 `config`，调整 Shell、计划审阅、工具注册表和 PTC 搜索。预设 `order` 与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5），不覆盖 `chat`。DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)。PowerShell 和程序入口的提权说明按 DSH Desktop `0.4.0-rc.1` 的完整文案片段匹配；升级后请运行原生和 PTC 冒烟测试核对文案与参数。
+预设补丁替换内置预设的完整 `config`，调整 Shell、计划审阅、工具注册表及 PTC 读取和搜索。预设 `order` 与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5），不覆盖 `chat`。DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)。PowerShell 和程序入口的提权说明按 DSH Desktop `0.4.0-rc.1` 的完整文案片段匹配。PTC 只重排可识别的 Node 说明、改写可识别的 SDK 前言；匹配失败时保留对应原文，权限裁剪仍独立生效。升级后请运行原生和 PTC 冒烟测试核对文案、签名与参数。
 
 ## 开发
 

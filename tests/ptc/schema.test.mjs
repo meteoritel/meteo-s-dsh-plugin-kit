@@ -15,19 +15,55 @@ test('run_code selects stable declarations by session without mutating the share
   const agent = { session: { mode: 'danger-full-access' } }
   const restricted = { session: { mode: 'read-only' } }
   const [full] = root.getAll(agent)
+  const [guided] = root.getAll(restricted)
   assert.equal(root.get('run_code', agent), full)
-  assert.equal(full.origin, entry)
+  assert.equal(full.origin, guided)
+  assert.equal(guided.origin, entry)
+  assert.equal(guided.parameters, entry.parameters)
+  assert.equal(guided.description, entry.description)
   assert.equal(full.execute, entry.execute)
   assert.equal(full.host, 'bound')
   assert.deepEqual(full.parameters, { ...entry.parameters, properties: { code: {}, description: {} } })
-  assert.equal(root.get('run_code', restricted), entry)
+  assert.equal(root.get('run_code', restricted), guided)
   assert.equal(root.getAll()[0], entry)
   assert.equal(root.get('grep', agent), undefined)
   agent.session.mode = 'workspace-write'
-  assert.equal(root.getAll(agent)[0], entry)
+  assert.equal(root.getAll(agent)[0], guided)
   agent.session.mode = 'danger-full-access'
   assert.equal(root.getAll(agent)[0], full)
   assert.equal(entry.parameters.properties, fields)
+})
+
+test('run_code reads the current instructions lazily and leaves unknown or ambiguous text intact', () => {
+  const runtime = { programFormat: 'scoped-repl' }
+  const services = { ptcRuntime: runtime, sandboxPolicy: { resolve: () => ({ mode: 'read-only' }) } }
+  const ctx = { tools: { setRoot: root => root }, get: key => services[key] }
+  const entry = {
+    name: 'run_code',
+    get description() {
+      assert.ok(runtime.executionInstructions, 'must not read instructions during registration')
+      return `Run. ${runtime.executionInstructions} Keep host policy.`
+    },
+  }
+  const root = withSessionPermissions(ctx).setRoot({ getAll: () => [entry] })
+  const guided = root.get('run_code', { session: {} })
+  const text = [
+    'The program contains TypeScript REPL statements; syntax.',
+    'Use the raw form of a template literal only for short text.',
+    'The program runs in strict mode: state.',
+    'Use await import(...) for modules; environment.',
+    'Timeout and cancellation results say whether retained variables were preserved or cleared.',
+    'Await tools and cleanup before the program ends; unfinished tools reject.',
+  ].join(' ')
+  runtime.executionInstructions = text
+  assert.match(guided.description, /syntax\.\n\nAwait tools and cleanup/)
+  runtime.programFormat = 'function-body'
+  assert.equal(guided.description, entry.description)
+  runtime.programFormat = 'scoped-repl'
+  for (const changed of [text.replace('strict mode', 'a new mode'), `${text} ${text}`, 'New runtime.']) {
+    runtime.executionInstructions = changed
+    assert.equal(guided.description, entry.description)
+  }
 })
 
 test('only unwraps this PTC entry for recovery and reads runtime controls lazily', () => {

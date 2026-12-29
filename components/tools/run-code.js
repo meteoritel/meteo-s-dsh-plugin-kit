@@ -1,5 +1,34 @@
 import { hasFullAccess, withoutEscalation } from './permissions.js'
 
+function groupedDescription(description, runtime) {
+  if (runtime?.programFormat !== 'scoped-repl') return description
+  const text = runtime.executionInstructions
+  if (!text.startsWith('The program contains TypeScript REPL statements; ')) return description
+  const start = description.indexOf(text)
+  if (start < 0 || start !== description.lastIndexOf(text)) return description
+
+  // Move intact runtime paragraphs so the host keeps control of environment and escalation wording.
+  const sections = [
+    'Use the raw form of a template literal only for short text',
+    'The program runs in strict mode:',
+    text.includes('Module loading (import, require, and module)')
+      ? 'Module loading (import, require, and module)' : 'Use await import(...) for modules;',
+    'Timeout and cancellation results say whether retained variables were preserved or cleared.',
+    'Await tools and cleanup before the program ends; unfinished tools reject.',
+  ]
+  const paragraphs = []
+  let from = 0
+  for (const section of sections) {
+    const at = text.indexOf(section)
+    if (at <= from || at !== text.lastIndexOf(section) || text.slice(at - 2, at) !== '. ') return description
+    paragraphs.push(text.slice(from, at - 1))
+    from = at
+  }
+  const [syntax, strings, state, environment, recovery] = paragraphs
+  const grouped = [syntax, text.slice(from), strings, state, environment, recovery].join('\n\n')
+  return description.slice(0, start) + grouped + description.slice(start + text.length)
+}
+
 export function withSessionPermissions(ctx) {
   const tools = ctx.tools
   let nativeEntry
@@ -9,9 +38,19 @@ export function withSessionPermissions(ctx) {
       const [entry] = registry.getAll()
       nativeEntry = entry
       // ToolStep and host wrappers key declarations by identity, not by tool name.
-      const fullAccess = withoutEscalation(entry, 'program')
+      const guided = Object.create(Object.getPrototypeOf(entry), {
+        ...Object.getOwnPropertyDescriptors(entry),
+        ...Object.getOwnPropertyDescriptors({
+          origin: entry,
+          get description() {
+            return groupedDescription(entry.description, ctx.get('ptcRuntime'))
+          },
+        }),
+      })
+      const fullAccess = withoutEscalation(guided, 'program')
       function entryFor(scope) {
-        return hasFullAccess(ctx, scope) ? fullAccess : entry
+        if (!scope?.session || !ctx.get('sandboxPolicy')) return entry
+        return hasFullAccess(ctx, scope) ? fullAccess : guided
       }
 
       return tools.setRoot({

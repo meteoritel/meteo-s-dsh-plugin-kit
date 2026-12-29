@@ -121,6 +121,7 @@ export function buildPatchModel(manifest = KIT_MANIFEST) {
     }
     if (presetId === tools.patch.ptcPreset) {
       plugins = plugins.map(entry => {
+        if (entry.id === 'tool-fs') return { ...entry, name: 'dsh-meteo-plugin-kit/ptc/fs' }
         if (entry.id === 'tool-fs-search') return { ...entry, name: 'dsh-meteo-plugin-kit/ptc/search' }
         if (entry.id === 'tool-registry-ptc') return { ...entry, name: 'dsh-meteo-plugin-kit/ptc/registry' }
         return entry
