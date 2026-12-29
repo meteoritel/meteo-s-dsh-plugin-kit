@@ -93,8 +93,9 @@ expectLeafCount('preset-pwsh-sandbox', 3)
 expectLeafCount('preset-tool-pwsh', 3)
 expectLeafCount('progress-updates', 3)
 expectLeafCount('tool-bash', 3).forEach((block) => assert(block.includes("'@deepseek-ai/dsh-tool-bash'"), 'tool-bash must be declared in each executable preset'))
-expectLeafCount('tool-registry-ptc', 1)
 const ptcPreset = norm.slice(norm.indexOf('- id: preset-ptc\n'), norm.indexOf('- id: preset-minimal\n'))
+const [registry] = expectLeafCount('tool-registry-ptc', 1)
+assert(ptcPreset.includes(registry) && registry.includes('name: dsh-meteo-plugin-kit/ptc/registry'), 'ptc must mount the session-aware registry')
 const searchAdapter = 'dsh-meteo-plugin-kit/ptc/search'
 assert(count(/name: dsh-meteo-plugin-kit\/ptc\/search$/gm) === 1, 'search adapter must be mounted once')
 for (const block of expectLeafCount('tool-fs-search', 3)) {

@@ -1,6 +1,64 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { withSessionPermissions } from '../../components/ptc/run-code.js'
 import { normalizeJsonSchema } from '../../components/ptc/schema.js'
+
+test('run_code selects stable declarations by session without mutating the shared entry', () => {
+  const fields = Object.freeze({ code: {}, description: {}, sandbox_permissions: {}, justification: {} })
+  const entry = Object.freeze({
+    name: 'run_code', host: 'bound', description: 'Run a program.', execute() {},
+    parameters: { type: 'object', properties: fields, required: ['code', 'description'] },
+  })
+  const policy = { defaultMode: 'danger-full-access', resolve: ({ session }) => ({ mode: session.mode }) }
+  const ctx = { tools: { setRoot: root => root }, get: name => name === 'sandboxPolicy' ? policy : undefined }
+  const root = withSessionPermissions(ctx).setRoot({ getAll: () => [entry] })
+  const agent = { session: { mode: 'danger-full-access' } }
+  const restricted = { session: { mode: 'read-only' } }
+  const [full] = root.getAll(agent)
+  assert.equal(root.get('run_code', agent), full)
+  assert.equal(full.origin, entry)
+  assert.equal(full.execute, entry.execute)
+  assert.equal(full.host, 'bound')
+  assert.deepEqual(full.parameters, { ...entry.parameters, properties: { code: {}, description: {} } })
+  assert.equal(root.get('run_code', restricted), entry)
+  assert.equal(root.getAll()[0], entry)
+  assert.equal(root.get('grep', agent), undefined)
+  agent.session.mode = 'workspace-write'
+  assert.equal(root.getAll(agent)[0], entry)
+  agent.session.mode = 'danger-full-access'
+  assert.equal(root.getAll(agent)[0], full)
+  assert.equal(entry.parameters.properties, fields)
+})
+
+test('only unwraps this PTC entry for recovery and reads runtime controls lazily', () => {
+  let properties
+  const entry = {
+    name: 'run_code', description: 'Run a program.',
+    get parameters() {
+      assert.ok(properties, 'runtime controls must not be read on mount')
+      return { properties }
+    },
+  }
+  const unrelated = { name: 'other', origin: { name: 'other' } }
+  const tools = {
+    setRoot: root => root,
+    getAll: scope => [{ origin: root.get('run_code', scope) }, unrelated],
+  }
+  const policy = { resolve: () => ({ mode: 'danger-full-access' }) }
+  const local = withSessionPermissions({ tools, get: () => policy })
+  const root = local.setRoot({ getAll: () => [entry] })
+  const agent = { session: {} }
+  const full = root.get('run_code', agent)
+  properties = { code: {}, description: {} }
+  assert.deepEqual(full.parameters.properties, properties)
+  properties = { ...properties, timeoutMs: { type: 'number' } }
+  assert.deepEqual(full.parameters.properties, properties)
+  const [program, other] = local.getAll(agent)
+  assert.equal(program, entry)
+  assert.equal(other, unrelated)
+  const noPolicy = withSessionPermissions({ tools, get: () => undefined })
+  assert.equal(noPolicy.setRoot({ getAll: () => [entry] }).get('run_code', agent), entry)
+})
 
 const SUBSET_KEYS = new Set([
   'type', 'oneOf', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'const',

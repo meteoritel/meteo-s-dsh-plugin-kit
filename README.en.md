@@ -9,7 +9,7 @@
 | Component | Responsibility | DSH entry |
 | --- | --- | --- |
 | Coreutils Bash terminal | Resolves Git Bash, MSYS2, and Microsoft Coreutils; provides a one-shot sandbox executor and a persistent terminal backend; injects Bash into supported presets while keeping official PowerShell available. | `dsh-meteo-plugin-kit/bash/executor`, `dsh-meteo-plugin-kit/bash/terminal` |
-| PTC tool fix | Normalizes external JSON Schema definitions so PTC argument types do not degrade to `unknown`. Adds literal text search to `grep` in the `ptc` preset. | `dsh-meteo-plugin-kit/ptc`, `dsh-meteo-plugin-kit/ptc/search` |
+| PTC tool fix | Normalizes external JSON Schema definitions so PTC argument types do not degrade to `unknown`. In the `ptc` preset, adapts the `run_code` declaration to session permissions and adds literal text search to `grep`. | `dsh-meteo-plugin-kit/ptc`, `dsh-meteo-plugin-kit/ptc/registry`, `dsh-meteo-plugin-kit/ptc/search` |
 | Persona prompts | Manages persona files, session settings, commands, system prompt overrides, and the model-menu pane. | `dsh-meteo-plugin-kit/persona` |
 | Plan file review | Saves a session plan as an editable Markdown file on the Host, with a transcript plan card, a right-side review tab, comments, and execution of a fixed approved snapshot. | `dsh-meteo-plugin-kit/plan`, `dsh-meteo-plugin-kit/plan/api` |
 
@@ -21,7 +21,7 @@ dsh-meteo-plugin-kit/
 ├── dist/client.js               built Web entry
 ├── components/
 │   ├── bash/                    executor, terminal backend, runtime resolution, and display text
-│   ├── ptc/                     schema normalization, search adapter, and display text
+│   ├── ptc/                     schema normalization, program entry and search adapters, display text
 │   ├── persona/                 Host, Client anchor, persona pane, and built-in persona
 │   └── plan/                    plan storage, session projection, action endpoint, review UI, and client state
 ├── tests/                       component behavior and assembly contracts
@@ -29,7 +29,7 @@ dsh-meteo-plugin-kit/
 └── scripts/                     runtime probes and development helpers
 ```
 
-`cordis.patch.yml` is the only assembly layer. Bash mounts in preset-local Shell isolation groups. Plan mounts after the native controller in each isolated `planning` group, while `meteo-plan-api` provides the authenticated action endpoint at the root. PTC schema normalization and Persona mount at the root. The search adapter mounts only in the `ptc` preset.
+`cordis.patch.yml` is the only assembly layer. Bash mounts in preset-local Shell isolation groups. Plan mounts after the native controller in each isolated `planning` group, while `meteo-plan-api` provides the authenticated action endpoint at the root. PTC schema normalization and Persona mount at the root. The `run_code` and search adapters mount only in the `ptc` preset.
 
 Components do not import one another. Bash registers executors and tools through DSH, PTC adjusts definitions through the shared tool registry, Persona registers prompt sections on Agent scopes, and Plan works through session projections, the tool registry, the plan-mode controller, and an authenticated Web route. PTC may normalize a `bash` tool definition, but that data flows through the DSH registry rather than a module dependency.
 
@@ -153,6 +153,12 @@ The native DSH boundaries still apply:
 Use Bash for regular commands and Coreutils, and `pwsh` for native Windows operations or PowerShell object processing. No provider dialect switching is needed.
 
 ## PTC tools
+
+### run_code and session permissions
+
+The `ptc` preset uses the session's effective file permissions to decide which `run_code` parameters the model sees. With full access (`danger-full-access`), the declaration omits `sandbox_permissions`, `justification`, and escalation instructions. It keeps the required strings `code` and `description`, `timeoutMs` when supported by the runtime, and any parameters added by the execution host policy.
+
+Switching to `read-only` or `workspace-write` restores the native DSH declaration on the next step. Disabling approvals does not change file permissions. `dsh-meteo-plugin-kit/ptc/registry` uses `@deepseek-ai/dsh-tool-registry-ptc`, so DSH still provides the in-program tool SDK, validates argument pairs, handles approvals, and checks permissions for nested calls.
 
 ### Literal text search with grep
 
@@ -316,15 +322,15 @@ Bash commands use Bash syntax and Git Bash/MSYS2 path conventions. Microsoft Cor
 
 `package.json` declares `engines.dsh: ^0.4.0-rc.1` and Cordis `~4.3.0`; the Plan, LLM, Scope, tools, and Shell host peer ranges are listed in that manifest. Enhanced review targets the Web Client in DSH Desktop `0.4.0-rc.1` and uses the native `planMode` controller, scoped tool restrictions, `sessionProjections`, `agent/pre-step`, `agent/status`, and an authenticated `webServer` route. The declared ranges do not imply testing on every version.
 
-Preset overrides replace the complete preset `config`, changing Shell rows, plan review, and the `tool-fs-search` row in `ptc`. Preset `order` tracks the shipped roster (standard 1, chat 2, ptc 3, minimal 4, cordis 5), and `chat` remains untouched. Update [cordis.patch.yml](cordis.patch.yml) when DSH changes its preset structure.
+Preset overrides replace the complete preset `config`, changing Shell rows, plan review, and the `tool-registry-ptc` and `tool-fs-search` rows in `ptc`. Preset `order` tracks the shipped roster (standard 1, chat 2, ptc 3, minimal 4, cordis 5), and `chat` remains untouched. Update [cordis.patch.yml](cordis.patch.yml) when DSH changes its preset structure. The `run_code` adapter matches the escalation text shipped with DSH Desktop `0.4.0-rc.1`. Run the PTC smoke test after upgrading the registry or Node runtime to check both wording and parameters.
 
 ## Development
 
 Implementations and tests are grouped by component. Run `npm test` and `npm pack --dry-run` sequentially because both rebuild the same Client artifact. The patch test checks the shipping defaults: leave each preset on `native` when running it.
 
 - `tests/bash/unit.test.mjs`, `tests/bash/runtime-smoke.mjs`, `tests/bash/pwsh-smoke.mjs` — Bash runtime resolution, argument behavior, real execution, and native PowerShell availability.
-- `tests/ptc/schema.test.mjs`, `tests/ptc/grep.test.mjs` — external JSON Schema normalization, literal escaping, mutually exclusive arguments, and regex compatibility.
-- `tests/ptc/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs` in DSH Desktop Bash to test `run_code` with real ripgrep in isolation, without changing the profile.
+- `tests/ptc/schema.test.mjs`, `tests/ptc/grep.test.mjs` — session isolation for `run_code` declarations, external JSON Schema normalization, literal escaping, mutually exclusive arguments, and regex compatibility.
+- `tests/ptc/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs` in DSH Desktop Bash. An isolated Cordis context with in-memory sessions compares declarations and the SDK against native DSH. It tests permission changes, argument validation, denial without an approval service, the host parameter, recovery reminders, nested guards, and real ripgrep searches without modifying the profile or connecting to a remote host.
 - `tests/persona/persona.test.mjs` — persona parsing, directory override and hot reload, command and projection folding, Agent-scoped override lifecycle, plugin wiring, and watcher cleanup.
 - `tests/plan/*.test.mjs` — atomic plan and comment persistence, revisions and session locks, fork-copy isolation, source anchors and relocation, GFM rendering and bubble interaction, `meteoPlanFile` projection (log round-trips, inbox claim/cancel, PTC outer results, manual enter/exit, and new cycles), and the shared client store (delayed saves, concurrent input, 409 reanchoring, stable `requestId`, stale responses, and release).
 - `tests/plan/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/plan/runtime-smoke.mjs` in DSH Desktop Bash. Isolated Cordis contexts exercise `standard`, `cordis`, and `ptc` with the host controller and tool pipeline: native/enhanced tool and prompt isolation, sequential write/edit/submit in one program, failed exit retry, HTTP review and idempotency, stale revisions and snapshots after external edits, implicit-approval boundaries, orphan comments, button and text races, and `steer` failure recovery. Agents, sessions, projection registration, HTTP transport, and recovery use test stand-ins. Verify the actual Gateway, multi-client access, full UI, and restart recovery separately after installation.

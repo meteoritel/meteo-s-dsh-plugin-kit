@@ -1,5 +1,5 @@
 # Component mounts owned by this bundle:
-# - PTC: the root schema guard and the ptc preset's file search adapter.
+# - PTC: the root schema guard and the ptc preset's registry and file search adapters.
 # - Persona: the root meteo-persona Host plugin plus the bare-package Client anchor.
 # - Plan: optional review in each preset's isolated native planning group.
 # - Bash: the optional persistent terminal backend and the preset-local Shell rows below.
@@ -345,7 +345,7 @@
           fetch: true
           searchTimeoutMs: 60000
       - id: tool-registry-ptc
-        name: '@deepseek-ai/dsh-tool-registry-ptc'
+        name: dsh-meteo-plugin-kit/ptc/registry
       - id: present
         name: '@deepseek-ai/dsh-tool-present'
       - id: tool-document

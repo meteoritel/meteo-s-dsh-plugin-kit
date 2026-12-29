@@ -24,12 +24,14 @@ test('manifest keeps one package with explicit component entries', () => {
     './plan/api/locale/*.json': './components/plan/locale/*.json',
     './plan/locale/*.json': './components/plan/locale/*.json',
     './ptc': './components/ptc/index.js',
+    './ptc/registry': './components/ptc/registry.js',
     './ptc/search': './components/ptc/search.js',
     './bash/executor': './components/bash/executor.js',
     './bash/terminal': './components/bash/terminal.js',
     './personas/*.md': './components/persona/personas/*.md',
     './locale/*.json': './locale/*.json',
     './ptc/locale/*.json': './components/ptc/locale/*.json',
+    './ptc/registry/locale/*.json': './components/ptc/locale/*.json',
     './ptc/search/locale/*.json': './components/ptc/locale/*.json',
     './persona/locale/*.json': './components/persona/locale/*.json',
     './bash/executor/locale/*.json': './components/bash/locale/*.json',
@@ -49,6 +51,7 @@ test('manifest keeps one package with explicit component entries', () => {
     assert.ok(pkg.files.includes(file))
   }
   assert.ok(pkg.peerDependencies['@deepseek-ai/dsh-tool-fs-search'])
+  assert.ok(pkg.peerDependencies['@deepseek-ai/dsh-tool-registry-ptc'])
   assert.ok(pkg.engines.dsh)
   for (const rel of ['cordis.patch.yml', 'README.md', 'README.en.md', 'icon.svg', 'locale/*.json', 'components/bash/*.js', 'components/bash/locale/*.json', 'components/ptc/*.js', 'components/ptc/locale/*.json', 'components/persona/*.js', 'components/persona/locale/*.json', 'components/persona/personas/*.md']) {
     assert.ok(pkg.files.includes(rel), `files must include ${rel}`)
@@ -67,6 +70,8 @@ test('runtime modules pass syntax checks', () => {
     'components/bash/resolve.js',
     'components/ptc/index.js',
     'components/ptc/schema.js',
+    'components/ptc/registry.js',
+    'components/ptc/run-code.js',
     'components/ptc/search.js',
     'components/ptc/grep.js',
     'components/persona/anchor.js',
@@ -250,7 +255,7 @@ test('display metadata names each visible function in plain language', () => {
       },
       'components/ptc/locale/zh.json': {
         title: 'PTC 工具修复',
-        description: '修复不兼容的工具参数格式，并让 PTC 的 grep 支持字面量搜索。',
+        description: '修复不兼容的工具参数格式，让 PTC 的 grep 支持字面量搜索，并在完全权限下隐藏 run_code 的提权参数。',
       },
       'components/bash/locale/zh.json': {
         title: 'Coreutils Bash 终端',
@@ -268,7 +273,7 @@ test('display metadata names each visible function in plain language', () => {
       },
       'components/ptc/locale/en.json': {
         title: 'PTC tool fix',
-        description: 'Fixes incompatible tool parameter schemas and adds literal text search to grep in PTC.',
+        description: 'Fixes incompatible tool schemas, adds literal search to grep in PTC, and hides run_code escalation parameters in full-access sessions.',
       },
       'components/bash/locale/en.json': {
         title: 'Coreutils Bash terminal',

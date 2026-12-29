@@ -9,7 +9,7 @@
 | 组件 | 职责 | DSH 入口 |
 | --- | --- | --- |
 | Coreutils Bash 终端 | 解析 Git Bash、MSYS2 与 Microsoft Coreutils，提供一次性沙箱执行器和持久终端后端，并把 Bash 能力注入受支持预设；官方 PowerShell 保持可用。 | `dsh-meteo-plugin-kit/bash/executor`、`dsh-meteo-plugin-kit/bash/terminal` |
-| PTC 工具修复 | 归一化外部工具的 JSON Schema，避免参数类型退化为 `unknown`；为 `ptc` 预设的 `grep` 增加字面量搜索。 | `dsh-meteo-plugin-kit/ptc`、`dsh-meteo-plugin-kit/ptc/search` |
+| PTC 工具修复 | 归一化外部工具的 JSON Schema，避免参数类型退化为 `unknown`。在 `ptc` 预设中，按会话权限调整 `run_code` 声明，并为 `grep` 增加字面量搜索。 | `dsh-meteo-plugin-kit/ptc`、`dsh-meteo-plugin-kit/ptc/registry`、`dsh-meteo-plugin-kit/ptc/search` |
 | 人格提示词 | 管理人格文件、会话开关、命令、系统提示词覆盖与模型菜单面板。 | `dsh-meteo-plugin-kit/persona` |
 | 计划文件审阅 | 把会话计划保存为 Host 上可反复编辑的 Markdown 文件，提供会话尾部计划卡片、右侧审阅 Tab、段评和固定批准版本执行。 | `dsh-meteo-plugin-kit/plan`、`dsh-meteo-plugin-kit/plan/api` |
 
@@ -21,7 +21,7 @@ dsh-meteo-plugin-kit/
 ├── dist/client.js               构建生成的 Web 入口
 ├── components/
 │   ├── bash/                    执行器、终端后端、运行时解析与显示文案
-│   ├── ptc/                     schema 归一化、搜索工具适配与显示文案
+│   ├── ptc/                     schema 归一化、程序入口与搜索工具适配、显示文案
 │   ├── persona/                 Host、Client 锚点、人格面板与内置人格
 │   └── plan/                    计划文件存储、会话投影、动作端点、审阅组件与客户端状态
 ├── tests/                       按组件与装配契约组织的测试
@@ -29,7 +29,7 @@ dsh-meteo-plugin-kit/
 └── scripts/                     运行时探测与开发辅助脚本
 ```
 
-`cordis.patch.yml` 是唯一的装配层。Bash 在预设的 Shell 隔离组中挂载，Plan 在各预设的 `planning` 隔离组中原生控制器之后挂载增强实现；`meteo-plan-api` 在根作用域提供认证的动作端点。PTC 的 schema 归一化与 Persona 挂载在根作用域，搜索适配只挂载在 `ptc` 预设中。
+`cordis.patch.yml` 是唯一的装配层。Bash 在预设的 Shell 隔离组中挂载，Plan 在各预设的 `planning` 隔离组中原生控制器之后挂载增强实现；`meteo-plan-api` 在根作用域提供认证的动作端点。PTC 的 schema 归一化与 Persona 挂载在根作用域，`run_code` 和搜索适配器只挂载在 `ptc` 预设中。
 
 组件之间没有直接导入。Bash 通过 DSH 注册执行器和工具，PTC 调整共享工具注册表中的定义，Persona 向 Agent 作用域注册提示词段，Plan 通过会话投影、工具注册、计划控制器与认证 Web 路由工作。PTC 可能处理到 `bash` 的工具定义，但数据经过 DSH 注册表传递，不是模块依赖。
 
@@ -153,6 +153,12 @@ Microsoft Coreutils 提供 `ls`、`cat`、`grep`、`find` 等原生 Windows 工�
 常规命令与 Coreutils 使用 Bash；Windows 原生管理或 PowerShell 对象处理使用 `pwsh`。不需要在同一个 Shell provider 上切换方言。
 
 ## PTC 工具
+
+### run_code 与会话权限
+
+`ptc` 预设按会话的有效文件权限生成模型看到的 `run_code` 声明。完全权限（`danger-full-access`）下，声明隐藏 `sandbox_permissions`、`justification` 和提权说明，保留必填字符串 `code`、`description`，以及运行时支持的 `timeoutMs` 和主机策略添加的参数。
+
+切换到只读（`read-only`）或工作区可写（`workspace-write`）后，下一步恢复 DSH 原生声明。关闭审批不会切换文件权限。`dsh-meteo-plugin-kit/ptc/registry` 复用 `@deepseek-ai/dsh-tool-registry-ptc`，程序内的工具 SDK、参数配对校验、审批和嵌套调用的权限检查仍由 DSH 负责。
 
 ### grep 字面量搜索
 
@@ -316,15 +322,15 @@ Bash 命令使用 Bash 语法及 Git Bash/MSYS2 的路径约定。Microsoft Core
 
 `package.json` 声明 `engines.dsh: ^0.4.0-rc.1`、Cordis `~4.3.0`；Plan、LLM、Scope、工具与 Shell 等宿主 peer 范围以该清单为准。增强审阅针对 DSH Desktop `0.4.0-rc.1` 的 Web Client，使用原生 `planMode` 控制器、作用域工具限制、`sessionProjections`、`agent/pre-step`、`agent/status` 与认证 `webServer` 路由。声明的版本范围不等于所有版本都经过验证。
 
-预设补丁整行替换内置预设的 `config`，调整 Shell、计划审阅和 `ptc` 的 `tool-fs-search` 行。预设 `order` 与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5），不覆盖 `chat`。DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)。
+预设补丁整行替换内置预设的 `config`，调整 Shell、计划审阅和 `ptc` 的 `tool-registry-ptc`、`tool-fs-search` 行。预设 `order` 与上游阵容一致（standard 1、chat 2、ptc 3、minimal 4、cordis 5），不覆盖 `chat`。DSH 预设结构变化时需要同步更新 [cordis.patch.yml](cordis.patch.yml)。`run_code` 适配器按 DSH Desktop `0.4.0-rc.1` 的原生文本移除提权说明；升级注册表或 Node 运行时后，请运行 PTC 冒烟测试核对文案和参数。
 
 ## 开发
 
 实现与测试按组件分组。`npm test` 和 `npm pack --dry-run` 会先构建同一个 Client 产物，请串行运行。补丁测试核对发行默认值，运行时各预设应为 `native`。
 
 - `tests/bash/unit.test.mjs`、`tests/bash/runtime-smoke.mjs`、`tests/bash/pwsh-smoke.mjs` — Bash 运行时解析、参数行为、真实执行与原生 PowerShell 可用性。
-- `tests/ptc/schema.test.mjs`、`tests/ptc/grep.test.mjs` — 外部 JSON Schema 归一化、字面量转义、参数互斥与正则兼容。
-- `tests/ptc/runtime-smoke.mjs` — 在 DSH 桌面版的 Bash 中执行 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs`，通过独立的 `run_code` 和实际 ripgrep 验证搜索，无需修改 profile。
+- `tests/ptc/schema.test.mjs`、`tests/ptc/grep.test.mjs` — `run_code` 声明的会话隔离、外部 JSON Schema 归一化、字面量转义、参数互斥与正则兼容。
+- `tests/ptc/runtime-smoke.mjs` — 在 DSH Desktop 的 Bash 中执行 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs`。独立 Cordis 上下文使用内存会话对照原生声明和 SDK，验证权限切换、参数校验、无审批服务时的拒绝、主机参数、恢复提醒、嵌套守卫和实际 ripgrep 搜索，不修改 profile，也不连接远端主机。
 - `tests/persona/persona.test.mjs` — 人格文件解析、目录覆盖与热刷新、命令与投影折叠、Agent 作用域覆盖生命周期、插件装配与监听清理。
 - `tests/plan/*.test.mjs` — 计划文件与批注的原子持久化、摘要与并发锁、分叉复制隔离、锚点定位与重定位、GFM 渲染与浮层交互、`meteoPlanFile` 投影（日志往返、收件箱 claim/取消、PTC 外层结果、手动进退与新周期）以及客户端共享 store（延迟保存、并发输入、409 重锚、稳定 `requestId`、过期响应与释放）。
 - `tests/plan/runtime-smoke.mjs` — 在 DSH Desktop 的 Bash 执行 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/plan/runtime-smoke.mjs`。独立 Cordis Context 使用宿主控制器与工具流水线验证 `standard`、`cordis`、`ptc`：原生与增强工具/提示隔离、同程序连续写改提交、失败退出重试、HTTP 审阅与幂等、外部修改后的摘要与快照、隐式批准边界、孤立批注、按钮与文本竞态及 `steer` 失败恢复；Agent、会话、投影注册、HTTP 传输与恢复使用测试替身。真实 Gateway、多端权限、完整界面与重启恢复需在安装后单独验收。
