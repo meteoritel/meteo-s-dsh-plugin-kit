@@ -188,17 +188,27 @@ function completeCoreutilsBin(dirPath) {
   return REQUIRED_UTILITIES.every((utility) => existingFile(join(dirPath, utility)))
 }
 
-function diagnostic({ bashCandidatePaths, binCandidates, configuredBash, configuredBashIsWslLauncher, configuredCoreutils, invalidCoreutilsPath, language }) {
+function diagnostic({
+  bashCandidatePaths,
+  binCandidates,
+  bashPath,
+  coreutilsBinPath,
+  configuredBash,
+  configuredBashIsWslLauncher,
+  configuredCoreutils,
+  invalidCoreutilsPath,
+  language,
+}) {
   const copy = DIAGNOSTIC_MESSAGES[language === 'zh' ? 'zh' : 'en']
   const bash = bashCandidatePaths.length > 0 ? bashCandidatePaths.join('\n  ') : '(none)'
   const bins = binCandidates.length > 0 ? binCandidates.join('\n  ') : '(none)'
 
   const bashLine = configuredBashIsWslLauncher
     ? copy.wslBash(configuredBash)
-    : configuredBash ? copy.missingBash(configuredBash) : copy.checkedBash(bash)
+    : configuredBash && !bashPath ? copy.missingBash(configuredBash) : copy.checkedBash(bash)
   const coreutilsLine = invalidCoreutilsPath
     ? copy.invalidCoreutilsPath(invalidCoreutilsPath)
-    : configuredCoreutils ? copy.incompleteCoreutils(configuredCoreutils) : copy.checkedBins(bins)
+    : configuredCoreutils && !coreutilsBinPath ? copy.incompleteCoreutils(configuredCoreutils) : copy.checkedBins(bins)
 
   return [copy.header, bashLine, coreutilsLine, copy.installHint, copy.configHint].join('\n')
 }
@@ -217,6 +227,8 @@ export function resolveCoreutilsRuntime(config = {}, env = process.env) {
     throw new Error(diagnostic({
       bashCandidatePaths,
       binCandidates,
+      bashPath,
+      coreutilsBinPath,
       configuredBash,
       configuredBashIsWslLauncher: isWslLauncher(configuredBash, env),
       configuredCoreutils: clean(config.coreutilsBinPath || config.coreutilsPath),

@@ -77,11 +77,19 @@ test('missing configured paths produce a diagnostic in the requested language', 
   const missing = join(home, 'missing.exe')
   assert.throws(
     () => resolveCoreutilsRuntime({ bashPath: missing, coreutilsBinPath: bin }, { LANG: 'zh_CN.UTF-8' }),
-    /配置的 bashPath 不存在或不可执行/,
+    error => {
+      assert.match(error.message, /配置的 bashPath 不存在或不可执行/)
+      assert.doesNotMatch(error.message, /Coreutils 路径不完整/)
+      return true
+    },
   )
   assert.throws(
     () => resolveCoreutilsRuntime({ bashPath: bash, coreutilsBinPath: bin, coreutilsPath: missing }, { LANG: 'en' }),
-    /coreutilsPath does not exist/,
+    error => {
+      assert.match(error.message, /coreutilsPath does not exist/)
+      assert.doesNotMatch(error.message, /bashPath does not exist/)
+      return true
+    },
   )
 })
 
