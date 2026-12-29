@@ -4,7 +4,8 @@ import { createActions } from './actions.js'
 import { copyInheritedPlan, withPlanLock } from './artifacts.js'
 import { PLAN_BRIDGE_SERVICE } from './bridge.js'
 import { projection } from './projection.js'
-import { planning } from './prompt.js'
+import { PLAN_STATUS, planning } from './prompt.js'
+import { PLAN_PHASES } from './protocol.js'
 import { installTools } from './tools.js'
 
 export const name = 'meteo-plan'
@@ -84,15 +85,13 @@ export async function apply(ctx, config) {
     text({ agent }) {
       if (!agent || agent.session.header.origin === 'subagent') return ''
       const { active, pending } = ctx.planMode.get(agent)
-      const { entered, view } = stateOf(agent)
+      const { entered, view, queue } = stateOf(agent)
       const effective = pending ?? active
       if (!entered && !effective) return ''
-      if (effective && (view.submitted || view.exitReady)) {
-        return 'A plan has been submitted and is waiting to leave plan mode. Do not modify the workspace or edit the plan until the user reviews or leaves plan mode.'
-      }
-      return effective
-        ? 'Plan mode is active. Follow the plan-mode instructions.'
-        : 'Plan mode is inactive. The plan-mode instructions no longer apply.'
+      if (effective && (view.submitted || view.exitReady)) return PLAN_STATUS.waitingExit
+      if (effective) return PLAN_STATUS.active
+      if (view.phase === PLAN_PHASES.approvedExecuting || queue?.decision === 'approve') return PLAN_STATUS.executing
+      return PLAN_STATUS.inactive
     },
   })
   ctx.on('agent/pre-step', actions.preStep)

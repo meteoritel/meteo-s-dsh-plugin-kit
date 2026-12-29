@@ -6,14 +6,14 @@ import { createDecisionRecord, renderDecisionNotice } from './prompt.js'
 import { DECISION_SOURCE, PLAN_PHASES, planById } from './protocol.js'
 import { pinned } from './projection.js'
 
-function notice(decision, doc, feedback, requestId, implicit) {
+function notice(decision, doc, feedback, requestId, implicit, options) {
   const record = createDecisionRecord(decision, doc, feedback, requestId, implicit)
   const summary = decision === 'approve'
     ? (implicit ? 'Plan approved for execution (implicit)' : 'Plan approved for execution')
     : 'Plan revision requested'
   return createUserMessage({
     source: { kind: DECISION_SOURCE, form: 'notice', summary, decision: record },
-    content: [{ type: 'text', text: renderDecisionNotice(record) }],
+    content: [{ type: 'text', text: renderDecisionNotice(record, options) }],
   })
 }
 
@@ -109,7 +109,8 @@ export function createActions(ctx, stateOf) {
       requirePlan(doc)
       if (feedback.comments.some(item => item.status === 'orphan')) throw new PlanError('orphan', 'Resolve orphaned comments')
       if (request.action === 'approve') await pinPlan(files, doc)
-      const message = notice(request.action, doc, feedback, request.requestId, false)
+      const externallyModified = doc.revision !== view.revision
+      const message = notice(request.action, doc, feedback, request.requestId, false, { externallyModified })
       checkRevision(await readPlan(files), request.revision)
       if (!pending(stateOf(agent)) || agent.status !== 'idle' || ctx.agents.get(agent.id) !== agent) {
         throw new PlanError('busy', 'Session changed during review')
@@ -143,7 +144,8 @@ export function createActions(ctx, stateOf) {
         const feedback = await readComments(files, doc, state.history.at(-1)?.version ?? -1)
         if (signal.aborted || !pending(stateOf(agent)) || ctx.agents.get(agent.id) !== agent) return decision
         await pinPlan(files, doc)
-        message = notice('approve', doc, feedback, randomUUID(), true)
+        const externallyModified = doc.revision !== state.view.revision
+        message = notice('approve', doc, feedback, randomUUID(), true, { externallyModified })
       } catch (error) {
         ctx.logger.warn('Implicit plan approval blocked: %s', error.message)
         return decision

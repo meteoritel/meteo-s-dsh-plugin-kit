@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { PLAN_STATUS } from '../../components/plan/prompt.js'
 import { anchorAt } from '../../components/plan/protocol.js'
 import { loadDshHost, withHostPeerResolution } from '../helpers/dsh-host.mjs'
 
@@ -234,19 +235,24 @@ async function run(presetName) {
     if (ptc) {
       const approval = { revision: stale.latest.revision, expectedVersion: fresh.version, requestId: crypto.randomUUID() }
       assert.equal((await request('approve', approval)).result.requestId, approval.requestId)
+      assert.equal(await status(), PLAN_STATUS.executing)
     }
     start()
     const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue' }] }
     const accepted = await boundary([user])
     assert.ok(accepted.startsRequestSeries)
     assert.equal(accepted.messages.at(-1), user)
-    assert.equal(accepted.messages.filter(item => item.source.kind === 'meteo-plan').length, 1)
+    const firstApprovalNotice = accepted.messages.filter(item => item.source.kind === 'meteo-plan')
+    assert.equal(firstApprovalNotice.length, 1)
+    assert.match(firstApprovalNotice[0].content[0].text, /Call `plan_file_read` first/)
     for (const message of accepted.messages) session.append('user/message', message)
     assert.equal(replay().view.phase, 'approved_executing')
+    assert.equal(await status(), PLAN_STATUS.executing)
     await writeFile(fresh.path, '# After approval')
     assert.equal((await execute('plan_file_read', {})).value.content, '# External\nnew')
     end()
     assert.equal(replay().view.phase, 'execution_ended')
+    assert.equal(await status(), PLAN_STATUS.inactive)
     assert.equal((await request('snapshot')).result.diverged, true)
 
     controller.set(agent, true)
@@ -320,6 +326,8 @@ async function run(presetName) {
     const mixedAccepted = await boundary([mixed])
     const mixedNotice = mixedAccepted.messages.find(item => item.source.kind === 'meteo-plan')
     assert.ok(mixedNotice)
+    assert.match(mixedNotice.content[0].text, /matches the exact revision you submitted/)
+    assert.doesNotMatch(mixedNotice.content[0].text, /Call `plan_file_read` first/)
     assert.ok(mixedAccepted.messages.indexOf(mixedNotice) < mixedAccepted.messages.indexOf(mixed))
     assert.equal(mixedAccepted.messages.at(-1), mixed)
 
@@ -364,6 +372,7 @@ async function run(presetName) {
     const renderedNotice = approvalNotice.content[0].text
     assert.throws(() => JSON.parse(renderedNotice))
     assert.match(renderedNotice, /^\[Plan Review: Approved \(Implicit\)\]/)
+    assert.match(renderedNotice, /Call `plan_file_read` first/)
     assert.match(renderedNotice, /\[anchor lost\]\n<plan-quote>\ngamma\n<\/plan-quote>\nComment: keep this/)
     assert.match(renderedNotice, /Overall feedback:\nfollow/)
     assert.ok(!renderedNotice.includes(packet.requestId))
@@ -375,9 +384,11 @@ async function run(presetName) {
     assert.equal(replay().queue, null)
     for (const message of raceAccepted.messages) session.append('user/message', message)
     assert.equal(replay().view.phase, 'approved_executing')
+    assert.equal(await status(), PLAN_STATUS.executing)
     assert.equal(replay().history.at(-1).comments[0].status, 'orphan')
     end()
     assert.equal(replay().view.phase, 'execution_ended')
+    assert.equal(await status(), PLAN_STATUS.inactive)
     assert.equal(wakes, wakesBeforeRace)
 
     controller.set(agent, true)
