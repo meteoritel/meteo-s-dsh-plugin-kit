@@ -78,8 +78,25 @@ test('user documents escape quoted metadata and reject invalid versioned input f
   for (const [input, fileName, error] of invalidCases) {
     assert.throws(() => parseUserPersonaMarkdown(input, fileName), error, fileName)
   }
-  assert.throws(() => normalizePersonaDraft({ id: 'ok', name: 'two\nlines', body: 'body' }), /single line/)
   assert.throws(() => normalizePersonaDraft({ id: '../escape', name: 'Ok', body: 'body' }), /Persona id/)
+})
+
+test('escaped line breaks round-trip through user persona metadata', () => {
+  const name = `Line one
+Line two`
+  const description = `First line
+Second line`
+  const source = formatUserPersonaMarkdown({
+    id: 'escaped-role',
+    name,
+    description,
+    body: 'body',
+  })
+  const parsed = parseUserPersonaMarkdown(source, path.join('somewhere', 'escaped-role.md'))
+  const rewritten = formatUserPersonaMarkdown(parsed)
+  assert.equal(parsed.name, name)
+  assert.equal(parsed.description, description)
+  assert.equal(rewritten, source)
 })
 
 test('catalog publishes valid documents by source priority and stops refreshing after close', async (t) => {

@@ -138,8 +138,6 @@ export function normalizePersonaDraft(draft) {
 
   const name = draft.name.trim()
   const description = draft.description ? draft.description.trim() : ''
-  if (/[\r\n]/.test(name)) throw new Error('Persona name must be a single line')
-  if (/[\r\n]/.test(description)) throw new Error('Persona description must be a single line')
 
   return {
     id: draft.id,
