@@ -1,5 +1,6 @@
+import { postJson } from '../../../shared/client/http.js'
 import { useStyleSheet } from '../../../shared/client/styles.js'
-import { PLAN_LIMITS, PLAN_PHASES, PLAN_PROJECTION_KEY, planById } from '../protocol.js'
+import { PLAN_API, PLAN_LIMITS, PLAN_PHASES, PLAN_PROJECTION_KEY, planById } from '../protocol.js'
 import { createPlanStore } from './plan-store.js'
 import { createViewer } from './viewer.js'
 import { styles } from './styles.js'
@@ -19,6 +20,14 @@ export function installPlan(ctx, React) {
   const { createElement: h, useState, useEffect, useSyncExternalStore } = React
   const Viewer = createViewer(React)
   const stores = new Map()
+  const visiblePlans = new Set()
+  const visibilityListeners = new Set()
+
+  function subscribeVisibility(listener) {
+    visibilityListeners.add(listener)
+    return () => visibilityListeners.delete(listener)
+  }
+
   ctx.effect(() => ctx.locale.register(locale, { zh: zh.ui, en: en.ui }))
   ctx.on('connection/reset', () => {
     for (const store of stores.values()) void store.refresh()
@@ -59,21 +68,33 @@ export function installPlan(ctx, React) {
       messages.map((message, index) => h('p', { key: index }, message)))
   }
 
-  function PendingCard({ sessionId, view, t, open }) {
+  function PendingCard({ sessionId, view, ...entry }) {
     const { saved } = usePlan(sessionId, view)
-    return h(EntryCard, { title: saved?.title || view.title, t, open })
+    return h(EntryCard, { ...entry, title: saved?.title || view.title })
   }
 
-  function EntryCard({ title, t, open }) {
+  function EntryCard({ title, t, open, target, useContextMenu, opener }) {
     useStyleSheet(React, locale, styles)
+    const { getTriggerProps } = useContextMenu()
+    const key = `${target.value.sessionId}/${target.value.planId}`
+    const visible = useSyncExternalStore(subscribeVisibility, () => visiblePlans.has(key))
+    const menuOpen = useSyncExternalStore(opener.subscribe, () => opener.getSnapshot() === key)
     return h('button', {
+      ...getTriggerProps(target, {}, key),
       type: 'button',
       className: 'meteo-plan mp-entry',
+      title: `${title} · ${t('fileMenuHint')}`,
+      'aria-current': visible || undefined,
+      'data-menu-open': menuOpen,
       'aria-label': `${t('openPlan')}: ${title}`,
       'data-turn-card': '',
       onClick: open,
     },
-      h('span', { className: 'mp-entry-icon', 'aria-hidden': true }, 'MD'),
+      h('span', { className: 'mp-entry-icon', 'aria-hidden': true },
+        h('svg', { width: 26, height: 26, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+          strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6' }),
+          h('path', { d: 'M7.5 17v-5l2.25 3 2.25-3v5m3.5-5v5m-1.6-1.6 1.6 1.6 1.6-1.6' }))),
       h('span', { className: 'mp-entry-body' },
         h('span', { className: 'mp-entry-title' }, title),
         h('span', { className: 'mp-entry-desc' }, t('cardMeta'))),
@@ -197,35 +218,80 @@ export function installPlan(ctx, React) {
           }, t('retryExit')))))
   }
 
-  ctx.inject(['sidebarRightTabs', 'sidebarRight'], sidebar => {
+  ctx.inject(['contextMenus', 'remote', 'remote:desktopFiles'], menu => {
+    const t = ctx.locale.bind(locale)
+    menu.effect(() => menu.contextMenus.register({
+      id, target: kind, order: 100,
+      async resolve({ sessionId, planId }, signal) {
+        const { path, desktop } = await postJson(PLAN_API, { action: 'fileInfo', sessionId, planId }, { signal })
+        return [
+          {
+            id: 'reveal', label: t('reveal'), icon: { key: 'open-in-app.reveal' },
+            disabled: !desktop, failureLabel: t('revealFailed'),
+            async run() {
+              const result = await menu.remote.desktopFiles.open({ path, action: 'reveal' })
+              if (!result.ok) throw result.error
+            },
+          },
+          {
+            id: 'copyPath', label: t('copyPath'), icon: { key: 'open-in-app.copy' }, failureLabel: t('copyFailed'),
+            async run() {
+              await navigator.clipboard.writeText(path)
+              menu.contextMenus.notify(t('copied'), true)
+            },
+          },
+          {
+            id: 'copyFile', label: t('copyFile'), icon: { key: 'file-actions.copy' },
+            disabled: !desktop, failureLabel: t('fileCopyFailed'),
+            async run() {
+              await postJson(PLAN_API, { action: 'copyFile', sessionId, planId })
+              menu.contextMenus.notify(t('fileCopied'), true)
+            },
+          },
+        ]
+      },
+    }))
+  })
+
+  ctx.inject(['sidebarRightTabs', 'sidebarRight', 'contextMenus'], sidebar => {
     const translate = ctx.locale.bind(locale)
     sidebar.effect(() => sidebar.sidebarRightTabs.register({ id, kind, title: () => translate('title') }))
     sidebar.slots.inject('conversation.chat.turnTail', () => sidebar.slots.register({
       name: 'conversation.chat.turnTail',
       id,
       locale,
-    }, function TurnTail({ turn: turnLocation, sessionId, useProjection, useAccess, t }) {
+    }, function TurnTail({ turn: turnLocation, sessionId, useProjection, useAccess, useContextMenu, t }) {
       const current = useProjection(PLAN_PROJECTION_KEY)
       const writable = useAccess('session/prompt')
       if (!current || !writable) return null
       const view = current.turn === turnLocation.turn ? current : current.previous[turnLocation.turn]
       if (!view?.planId || !VISIBLE_CARD_PHASES.has(view.phase)) return null
-      const open = () => sidebar.sidebarRight.openContent(kind, {
-        sessionId,
-        planId: view.planId,
-      }, { key: `${sessionId}/${view.planId}` })
-      if (view.phase === PLAN_PHASES.pendingApproval) return h(PendingCard, { sessionId, view, t, open, key: view.planId })
-      return h(EntryCard, { title: view.title, t, open, key: view.planId })
+      const { planId } = view
+      const target = { kind, value: { sessionId, planId } }
+      const open = () => sidebar.sidebarRight.openContent(kind, target.value, { key: `${sessionId}/${planId}` })
+      const entry = { key: planId, t, open, target, useContextMenu, opener: sidebar.contextMenus.opener }
+      if (view.phase === PLAN_PHASES.pendingApproval) return h(PendingCard, { ...entry, sessionId, view })
+      return h(EntryCard, { ...entry, title: view.title })
     }))
     sidebar.slots.inject('sidebar.right.pane.tab', () => sidebar.slots.register({
       name: 'sidebar.right.pane.tab',
       key: id,
       locale,
     }, function Tab({ sessionId, useTabInfo, useProjection, useAccess, inputActions, t }) {
-      const { params } = useTabInfo().tab.navigation
+      const { navigation: { params }, visible } = useTabInfo().tab
       const current = useProjection(PLAN_PROJECTION_KEY)
       const writable = useAccess('session/prompt')
       const view = current && params?.sessionId === sessionId && planById(current, params.planId)
+      const key = visible && writable && view?.planId ? `${sessionId}/${view.planId}` : null
+      useEffect(() => {
+        if (!key) return
+        visiblePlans.add(key)
+        for (const notify of visibilityListeners) notify()
+        return () => {
+          visiblePlans.delete(key)
+          for (const notify of visibilityListeners) notify()
+        }
+      }, [key])
       if (!writable || !view?.planId) {
         return h('p', { className: 'meteo-plan mp-placeholder' }, t('expired'))
       }

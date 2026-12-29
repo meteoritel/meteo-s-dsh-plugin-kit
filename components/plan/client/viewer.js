@@ -1,5 +1,6 @@
 import { anchorAt, PLAN_LIMITS } from '../protocol.js'
 import { locate, parseMarkdown } from './anchors.js'
+import { observeRails } from './comment-rail.js'
 
 const commentableBlocks = new Set(['heading', 'paragraph', 'code', 'thematicBreak', 'table'])
 const safeLink = /^(https?:|mailto:)/i
@@ -43,7 +44,7 @@ function alertOf(node) {
 }
 
 export function createViewer(React) {
-  const { createElement: h, useMemo, useRef, useState, useEffect } = React
+  const { createElement: h, useMemo, useRef, useState, useEffect, useLayoutEffect } = React
   return function Viewer({ source, comments, onChange, onQuote, t, readOnly, toolbarEnd }) {
     const tree = useMemo(() => parseMarkdown(source), [source])
     const definitions = useMemo(() => definitionsOf(tree), [tree])
@@ -51,12 +52,15 @@ export function createViewer(React) {
     const runs = useRef(new WeakMap())
     const article = useRef(null)
     const composerInput = useRef(null)
+    const detail = useRef(null)
+    const returnFocus = useRef(null)
     const located = comments.filter(item => item.status !== 'orphan')
-    const inputs = useRef(new Map())
+      .sort((a, b) => a.range.start - b.range.start)
+      .map((item, index) => ({ ...item, number: index + 1 }))
+    const layoutKey = located.map(({ id, range }) => `${id}:${range.start}:${range.end}`).join(',')
     const [raw, setRaw] = useState(false)
     const [target, setTarget] = useState(null)
     const [selected, select] = useState(null)
-    const [spot, setSpot] = useState(null)
     const [draft, setDraft] = useState('')
     const [notice, notify] = useState('')
     const [active, setActive] = useState(null)
@@ -71,34 +75,59 @@ export function createViewer(React) {
       try { return anchorAt(source, start, end) } catch { return null }
     }
 
-    function anchorSpot(rect) {
-      const paper = article.current
-      const viewer = paper?.parentElement
-      if (!rect || !paper || !viewer || typeof viewer.getBoundingClientRect !== 'function') return null
-      const bounds = viewer.getBoundingClientRect()
-      const width = Math.min(340, Math.max(240, bounds.width - 16))
-      const left = Math.min(Math.max(8, rect.left - bounds.left), Math.max(8, bounds.width - width - 8))
-      return { top: Math.max(8, rect.bottom - bounds.top + 8), left, width }
-    }
+    const activeComment = located.find(item => item.id === active)
+    useLayoutEffect(() => observeRails(article.current), [raw, source, layoutKey])
 
-    function startComment(anchor, rect) {
+    function startComment(anchor) {
+      setActive(null)
       select(anchor)
-      setSpot(anchorSpot(rect))
       setDraft('')
       notify('')
     }
 
     function closeSelection() {
       select(null)
-      setSpot(null)
       setDraft('')
       notify('')
-      article.current?.focus()
+      article.current?.focus({ preventScroll: true })
     }
 
-    useEffect(() => {
-      if (active) inputs.current.get(active)?.focus()
-    }, [active])
+    function focusDetail() {
+      const card = detail.current
+      if (!card) return
+      const anchor = article.current.querySelector('mark[data-active="true"]')
+        ?? article.current.querySelector('.mp-comment-pin[aria-pressed="true"]')
+      anchor?.scrollIntoView({ block: 'nearest' })
+
+      card.scrollIntoView({ block: 'start', container: 'nearest' })
+      const editor = card.querySelector('textarea')
+      editor?.scrollIntoView({ block: 'nearest' })
+      const focusTarget = editor ?? card
+      focusTarget.focus({ preventScroll: true })
+    }
+
+    function activate(id) {
+      setCommentsOpen(false)
+      if (active === id) focusDetail()
+      else setActive(id)
+    }
+
+    function closeDetail() {
+      returnFocus.current = article.current.querySelector('.mp-comment-pin[aria-pressed="true"]') ?? article.current
+      setActive(null)
+    }
+
+    useLayoutEffect(() => {
+      // Restoring the composer can resize the paper, so reveal the pin after layout.
+      const target = returnFocus.current
+      if (target) {
+        returnFocus.current = null
+        target.scrollIntoView({ block: 'nearest' })
+        target.focus({ preventScroll: true })
+      } else {
+        focusDetail()
+      }
+    }, [active, readOnly])
     useEffect(() => {
       if (selected) composerInput.current?.focus()
     }, [selected])
@@ -116,17 +145,12 @@ export function createViewer(React) {
     }, [target])
 
     function pick(event) {
-      if (readOnly || event.key === 'Escape') return
+      if (readOnly || event.key === 'Escape' || event.target.closest('button')) return
       const selection = article.current.ownerDocument.getSelection()
       if (!selection || selection.isCollapsed) return
-      const rect = selection.rangeCount ? selection.getRangeAt(0).getBoundingClientRect() : null
       const anchor = locate(article.current, selection, source, runs.current)
-      if (anchor) startComment(anchor, rect)
-      else {
-        select(null)
-        setSpot(null)
-        notify(t('useLines'))
-      }
+      if (anchor) startComment(anchor)
+      else notify(t('useLines'))
     }
 
     function submitComment() {
@@ -158,17 +182,16 @@ export function createViewer(React) {
         const props = { key: start, ref: el => { if (el) runs.current.set(el, { offsets, from: start }) } }
         if (hits.length) {
           props.title = hits.map(item => item.body).join('\n')
-          if (!readOnly && !raw) {
-            props.className = 'mp-comment-mark'
-            props.onClick = event => {
-              event.stopPropagation()
-              const selection = article.current?.ownerDocument.getSelection()
-              if (selection && !selection.isCollapsed) return
-              setActive(current => {
-                if (hits.length === 1) return hits[0].id === current ? null : hits[0].id
-                return (hits.find(item => item.id !== current) ?? hits[0]).id
-              })
-            }
+          props['data-comments'] = hits.map(item => item.number).join(' ')
+          props['data-active'] = hits.some(item => item.id === active)
+          props.className = 'mp-comment-mark'
+          props.onClick = event => {
+            if (event.currentTarget.closest('a')) return
+            event.stopPropagation()
+            const selection = article.current?.ownerDocument.getSelection()
+            if (selection && !selection.isCollapsed) return
+            const current = hits.findIndex(item => item.id === active)
+            activate(hits[(current + 1) % hits.length].id)
           }
         }
         return h(hits.length ? 'mark' : 'span', props, value.slice(start, end))
@@ -208,7 +231,7 @@ export function createViewer(React) {
         ...node.children.slice(1)]
       return h('div', { key, className: `mp-alert mp-alert-${kind}`, role: 'note' },
         h('div', { className: 'mp-alert-label' }, kind.toUpperCase()),
-        h('div', { className: 'mp-alert-body' }, blocks.map((child, i) => renderNode(child, i))))
+        h('div', { className: 'mp-alert-body' }, blocks.map((child, i) => render(child, i))))
     }
 
     function renderNode(node, key) {
@@ -258,19 +281,21 @@ export function createViewer(React) {
 
     const claimed = new Set()
 
-    function commentCard(comment, floating) {
+    function commentCard(comment, focused) {
       const { id, range, quote, body } = comment
       const orphan = comment.status === 'orphan'
-      return h('article', { className: floating ? 'mp-comment mp-comment-bubble' : 'mp-comment', key: id },
+      const props = focused ? { className: 'mp-comment mp-comment-detail', ref: detail, tabIndex: -1 } : { className: 'mp-comment' }
+      return h('article', { key: id, ...props },
         h('div', { className: 'mp-comment-head' },
+          focused && h('span', { className: 'mp-comment-number' }, String(comment.number)),
           orphan ? h('strong', { role: 'alert' }, t('orphan')) : h('button', { type: 'button', className: 'mp-comment-anchor', title: quote,
             onClick: () => { setActive(null); setRaw(true); setTarget(range) } },
             `L${range.startLine}:${range.startColumn} · ${quote.slice(0, 60)}`),
           !readOnly && h('button', { type: 'button', className: 'mp-comment-remove', onClick: () => {
             onChange(comments.filter(item => item.id !== id)); setActive(null); article.current?.focus()
           } }, t('remove')),
-          floating && h('button', { type: 'button', className: 'mp-comment-close', 'aria-label': t('closeBubble'),
-            title: t('closeBubble'), onClick: () => { setActive(null); article.current?.focus() } }, '×')),
+          focused && h('button', { type: 'button', className: 'mp-comment-close', 'aria-label': t('closeBubble'),
+            title: t('closeBubble'), onClick: closeDetail }, '×')),
         orphan && h('blockquote', null, quote),
         orphan && !readOnly && selected && button('rebind', () => {
           onChange(comments.map(item => item.id === id ? { ...item, ...selected, status: 'open' } : item))
@@ -279,15 +304,20 @@ export function createViewer(React) {
         readOnly ? h('p', null, body) : h('textarea', {
           className: 'mp-comment-input',
           maxLength: PLAN_LIMITS.maxTextLength,
-          ref: el => {
-            if (!floating && claimed.has(id)) return
-            if (el) inputs.current.set(id, el)
-            else inputs.current.delete(id)
-          },
           'aria-label': `${t('comment')} L${range.startLine}:${range.startColumn}`, 'aria-invalid': !body.trim(),
           value: body, placeholder: t('comment'), rows: 2,
           onChange: event => onChange(comments.map(item => item.id === id ? { ...item, body: event.target.value } : item)),
         }))
+    }
+
+    function commentRail(items) {
+      return h('div', { className: 'mp-comment-rail' }, items.map(({ id, number, quote, body }) =>
+        h('button', {
+          key: id, type: 'button', className: 'mp-comment-pin', title: body,
+          'aria-label': `${t('viewComment')} ${number} · ${quote.slice(0, 60)} · ${body}`,
+          'aria-pressed': active === id, 'data-number': number,
+          onClick: () => activate(id),
+        })))
     }
 
     function render(node, key) {
@@ -300,31 +330,33 @@ export function createViewer(React) {
         if (overlaps) claimed.add(comment.id)
         return overlaps
       })
-      return h('div', { key, className: 'mp-block', 'data-source-line': anchor.range.startLine },
+      const className = inlineComments.length ? 'mp-block mp-annotated' : 'mp-block'
+      return h('div', { key, className, 'data-source-line': anchor.range.startLine },
         content,
+        inlineComments.length > 0 && commentRail(inlineComments),
         !readOnly && h('button', {
           type: 'button', className: 'mp-block-comment', 'aria-label': t('commentBlock'), title: t('commentBlock'),
-          onClick: event => {
-            const bounds = event.currentTarget.closest('.mp-block')?.getBoundingClientRect()
-            startComment(anchor, bounds)
-          },
-        }, '+'),
-        !readOnly && inlineComments.some(comment => comment.id === active) &&
-          h('div', { className: 'mp-comment-float' }, commentCard(inlineComments.find(comment => comment.id === active), true)))
+          onClick: () => startComment(anchor),
+        }, '+'))
     }
 
-    const rendered = raw
-      ? lines.map(line => h('div', { key: line.line, className: 'mp-source-line', 'data-line': line.line, tabIndex: -1 }, renderText(line)))
-      : tree.children.map((node, i) => render(node, i))
+    function renderLine(line) {
+      const items = located.filter(item => item.range.startLine === line.line)
+      const className = items.length ? 'mp-source-line mp-annotated' : 'mp-source-line'
+      return h('div', { key: line.line, className, 'data-line': line.line, tabIndex: -1 },
+        h('span', null, renderText(line)), items.length > 0 && commentRail(items))
+    }
+
+    const rendered = raw ? lines.map(renderLine) : tree.children.map((node, i) => render(node, i))
 
     return h('section', { className: 'mp-viewer', onKeyDown: event => {
       if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-        if (selected && !readOnly) {
+        if (activeComment) {
+          event.preventDefault()
+          closeDetail()
+        } else if (selected && !readOnly) {
           event.preventDefault()
           closeSelection()
-        } else if (active) {
-          event.preventDefault()
-          setActive(null)
         }
       }
     } },
@@ -337,25 +369,27 @@ export function createViewer(React) {
         toolbarEnd && h('div', { className: 'mp-toolbar-extra' }, toolbarEnd)),
       h('article', { ref: article, className: raw ? 'mp-paper mp-source' : 'mp-paper mp-markdown', tabIndex: 0,
         onMouseUp: pick, onKeyUp: pick, onTouchEnd: pick }, rendered),
-      selected && !readOnly && h('div', { className: 'mp-comment-composer', style: spot ?? undefined },
-        h('div', { className: 'mp-composer-quote' }, selected.quote),
-        h('div', { className: 'mp-composer-box' },
-          h('textarea', { ref: composerInput, className: 'mp-comment-input', maxLength: PLAN_LIMITS.maxTextLength, rows: 2,
-            'aria-label': t('comment'), placeholder: t('comment'), value: draft,
-            onChange: event => setDraft(event.target.value) })),
-        h('div', { className: 'mp-composer-actions' },
-          h('button', { type: 'button', className: 'mp-text-button mp-composer-quote-action', onClick: () => {
-            notify(t(onQuote(selected.quote) ? 'quoted' : 'quoteFailed'))
-          } }, t('quote')),
-          h('button', { type: 'button', className: 'mp-text-button', onClick: closeSelection }, t('close')),
-          h('button', { type: 'button', className: 'mp-button mp-button-primary mp-composer-submit', disabled: !draft.trim(),
-            onClick: submitComment }, t('comment')))),
       notice && h('p', { role: 'status', className: 'mp-toast' }, notice),
-      comments.length > 0 && h('div', { className: 'mp-comments' },
-        h('button', { type: 'button', className: 'mp-comments-toggle', 'aria-expanded': commentsOpen,
-          onClick: () => setCommentsOpen(open => !open) },
-          `${comments.length} ${t(comments.length === 1 ? 'commentOne' : 'comments')}`),
-        commentsOpen && h('div', { className: 'mp-comments-list' },
-          comments.map(item => commentCard(item, false)))))
+      (comments.length > 0 || (selected && !readOnly)) && h('div', { className: 'mp-feedback' },
+        selected && !readOnly && !activeComment && h('div', { className: 'mp-comment-composer' },
+          h('div', { className: 'mp-composer-quote' }, selected.quote),
+          h('div', { className: 'mp-composer-box' },
+            h('textarea', { ref: composerInput, className: 'mp-comment-input', maxLength: PLAN_LIMITS.maxTextLength, rows: 2,
+              'aria-label': t('comment'), placeholder: t('comment'), value: draft,
+              onChange: event => setDraft(event.target.value) })),
+          h('div', { className: 'mp-composer-actions' },
+            h('button', { type: 'button', className: 'mp-text-button mp-composer-quote-action', onClick: () => {
+              notify(t(onQuote(selected.quote) ? 'quoted' : 'quoteFailed'))
+            } }, t('quote')),
+            h('button', { type: 'button', className: 'mp-text-button', onClick: closeSelection }, t('close')),
+            h('button', { type: 'button', className: 'mp-button mp-button-primary mp-composer-submit', disabled: !draft.trim(),
+              onClick: submitComment }, t('comment')))),
+        comments.length > 0 && h('div', { className: 'mp-comments' },
+          h('button', { type: 'button', className: 'mp-comments-toggle', 'aria-expanded': commentsOpen,
+            onClick: () => { setActive(null); setCommentsOpen(open => !open) } },
+            `${comments.length} ${t(comments.length === 1 ? 'commentOne' : 'comments')}`),
+          activeComment && commentCard(activeComment, true),
+          commentsOpen && h('div', { className: 'mp-comments-list' },
+            comments.map(item => commentCard(item, false))))))
   }
 }

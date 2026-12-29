@@ -15,12 +15,21 @@ function loadSlots() {
   let turnTail
   let tab
   let navigation
+  let menu
+  const notifications = []
+  const revealed = []
   installPlan({
     effect(callback) { callback() },
     on() {},
     locale: { register() { return () => {} }, bind() { return key => key } },
     inject(_keys, install) {
       install({
+        contextMenus: {
+          register(provider) { menu = provider; return () => {} },
+          opener: { getSnapshot: () => null, subscribe: () => () => {} },
+          notify(...args) { notifications.push(args) },
+        },
+        remote: { desktopFiles: { async open(request) { revealed.push(request); return { ok: true } } } },
         sidebarRightTabs: { register() { return () => {} } },
         sidebarRight: { openContent(kind, params, options) { navigation = { kind, params, ...options } } },
         effect(callback) { callback() },
@@ -35,14 +44,48 @@ function loadSlots() {
       })
     },
   }, React)
-  return { TurnTail: turnTail, Tab: tab, useTabInfo: () => ({ tab: { navigation } }) }
+  return { TurnTail: turnTail, Tab: tab, useTabInfo: () => ({ tab: { navigation } }), menu, notifications, revealed }
 }
 
 const { TurnTail, Tab, useTabInfo } = loadSlots()
 const view = { planId: crypto.randomUUID(), phase: 'pending_approval', queued: null, turn: 1, title: 'Plan', previous: {} }
 const props = {
   turn: { turn: 1 }, sessionId: 's', useProjection: () => view, useAccess: () => true, t: key => key,
+  useContextMenu: () => ({ getTriggerProps: target => ({ onContextMenu: () => target, onKeyDown: () => target }) }),
 }
+
+test('card gestures capture the historical plan and distinguish reveal, path and file clipboard actions', async t => {
+  const { TurnTail, menu, notifications, revealed } = loadSlots()
+  const previous = { ...view, phase: 'execution_ended' }
+  const current = { ...view, turn: 2, planId: crypto.randomUUID(), previous: { 1: previous } }
+  const card = TurnTail({ ...props, useProjection: () => current })
+  const target = card.props.onContextMenu()
+  assert.deepEqual(card.props.onKeyDown(), target)
+  assert.deepEqual(target, { kind: menu.target, value: { sessionId: 's', planId: previous.planId } })
+  const path = 'C:/plans/previous/plan.md'
+  const requests = []
+  let desktop = true
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, '/meteo-plan/api/file')
+    const request = JSON.parse(init.body)
+    requests.push(request)
+    const result = request.action === 'fileInfo' ? { path, desktop } : { copied: true }
+    return Response.json({ result })
+  })
+  const copied = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: text => copied.push(text) } })
+  t.after(() => { delete navigator.clipboard })
+  const actions = await menu.resolve(target.value, new AbortController().signal)
+  assert.deepEqual(actions.map(item => item.id), ['reveal', 'copyPath', 'copyFile'])
+  for (const action of actions) await action.run()
+  assert.deepEqual(revealed, [{ path, action: 'reveal' }])
+  assert.deepEqual(copied, [path])
+  assert.deepEqual(requests, ['fileInfo', 'copyFile'].map(action => ({ action, ...target.value })))
+  assert.deepEqual(notifications, [['copied', true], ['fileCopied', true]])
+  desktop = false
+  const offline = await menu.resolve(target.value, new AbortController().signal)
+  assert.deepEqual(offline.map(item => Boolean(item.disabled)), [true, false, true])
+})
 
 test('opening the pending plan navigates to that session and plan', () => {
   const button = TurnTail(props)

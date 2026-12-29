@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { createJsonPostHandler, HttpRequestError } from '../../shared/http.js'
 import { PlanError } from './artifacts.js'
 import { PLAN_BRIDGE_SERVICE, PlanActionBridge } from './bridge.js'
+import { copyPlanFile } from './file-clipboard.js'
 import { feedbackSchema, revisionSchema } from './comments.js'
 import { PLAN_API, PLAN_LIMITS } from './protocol.js'
 
@@ -11,6 +12,7 @@ export const inject = ['webServer', 'sessionController', 'workspaceRegistry']
 const identity = { sessionId: z.string().regex(/^[\w-]+$/), planId: z.uuidv4() }
 const current = { ...identity, revision: revisionSchema, expectedVersion: z.int().nonnegative() }
 const requestSchema = z.union([
+  z.strictObject({ ...identity, action: z.enum(['fileInfo', 'copyFile']) }),
   z.strictObject({ ...identity, action: z.literal('retryExit') }),
   z.strictObject({
     ...identity,
@@ -51,6 +53,14 @@ export async function apply(ctx) {
         throw new HttpRequestError(404, 'expired', 'Plan session is no longer active')
       }
       try {
+        if (request.action === 'fileInfo' || request.action === 'copyFile') {
+          const { path } = await actions.dispatch(agent, { action: 'fileInfo', planId: request.planId })
+          const desktop = ctx.get('desktopFiles')?.canOpen() === true
+          if (request.action === 'fileInfo') return { path, desktop }
+          if (!desktop) throw new HttpRequestError(403, 'denied', 'Host desktop unavailable')
+          await copyPlanFile(path)
+          return { copied: true }
+        }
         return await actions.dispatch(agent, request)
       } catch (error) {
         if (CONFLICT_CODES.has(error?.code)) {

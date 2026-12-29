@@ -8,7 +8,10 @@ export const KIT_MANIFEST = Object.freeze({
     outfile: './dist/client.js',
     platform: 'web',
     immediately: true,
-    hostInject: Object.freeze(['@deepseek-ai/dsh-client-ui-model-selection']),
+    hostInject: Object.freeze([
+      '@deepseek-ai/dsh-client-ui-model-selection',
+      '@deepseek-ai/dsh-client-ui-context-menu',
+    ]),
   }),
   components: Object.freeze([
     Object.freeze({

@@ -78,6 +78,7 @@ function loadClient(scope) {
   plugin.apply({
     sessions: { scope },
     inject(keys, install) { install(this) },
+    contextMenus: { register() { return () => {} } },
     sidebarRightTabs: { register(value) { tab = value } },
     on() {},
     effect(callback) { callback() },

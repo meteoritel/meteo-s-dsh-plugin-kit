@@ -4,9 +4,10 @@ export const styles = `
   --mp-line-strong: var(--dsw-alias-border-l2, color-mix(in srgb, var(--dsw-alias-label-secondary) 34%, transparent));
   --mp-soft: color-mix(in srgb, var(--dsw-alias-bg-base) 96%, var(--dsw-alias-label-secondary) 4%);
   --mp-hover: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
-  --mp-tint: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
+  --mp-accent: var(--dsw-alias-state-business-primary);
+  --mp-tint: color-mix(in srgb, var(--mp-accent) 10%, transparent);
   --mp-code-bg: color-mix(in srgb, var(--dsw-alias-bg-base) 92%, var(--dsw-alias-label-secondary) 8%);
-  --mp-mark: color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
+  --mp-mark: color-mix(in srgb, var(--mp-accent) 18%, transparent);
   --mp-shadow: 0 12px 32px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent),
     0 2px 8px color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
   --mp-mono: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
@@ -46,25 +47,31 @@ export const styles = `
 
 /* Plan document entry: matches the host's transcript plan card. */
 .meteo-plan.mp-entry {
+  container-type: inline-size;
   box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
   width: 100%;
-  height: 60px;
-  padding: 8px 10px;
+  min-height: 60px;
+  padding: 10px 12px;
   margin: 0;
-  border: 0.5px solid var(--dsw-alias-border-l1, var(--mp-line));
-  border-radius: var(--dsw-radius-lg, 12px);
+  border: 0.5px solid var(--mp-line);
+  border-radius: var(--dsw-radius-lg, 16px);
   background: var(--dsw-alias-card-fill, var(--mp-soft));
   color: var(--dsw-alias-label-primary);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
 @media (hover: hover) {
-  .meteo-plan.mp-entry:hover { background: var(--dsw-alias-card-fill-hover, var(--mp-hover)) }
+  .meteo-plan.mp-entry:hover { background: var(--dsw-alias-card-fill-hover, var(--mp-hover)); border-color: var(--mp-line-strong) }
+}
+.meteo-plan.mp-entry:is(:active, [aria-current='true'], [data-menu-open='true']) {
+  border-color: color-mix(in srgb, var(--mp-accent) 48%, var(--mp-line));
+  background: color-mix(in srgb, var(--mp-accent) 6%, var(--dsw-alias-card-fill, var(--mp-soft)));
+  box-shadow: inset 3px 0 var(--mp-accent);
 }
 .meteo-plan.mp-entry:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary))); outline-offset: 3px }
 .mp-entry-icon {
@@ -73,15 +80,16 @@ export const styles = `
   place-items: center;
   width: 40px;
   height: 40px;
+  border: 0.5px solid var(--mp-line);
   border-radius: 10px;
-  background: var(--dsw-static-deepseek-500, #4d6bfe);
-  color: #fff;
-  font: 700 12px/1 var(--mp-mono);
-  letter-spacing: .02em;
+  background: var(--dsw-alias-card-tile-fill, var(--mp-tint));
+  color: var(--dsw-alias-link, var(--dsw-alias-brand-primary));
 }
 .mp-entry-body { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0 }
-.mp-entry-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; line-height: 20px }
-.mp-entry-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); font-size: 10px; line-height: 16px }
+.mp-entry-title { font-size: 13px; font-weight: 500; line-height: 20px; white-space: normal; overflow-wrap: anywhere }
+.mp-entry-desc { color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); font-size: 11px; line-height: 16px; white-space: normal }
+@container (max-width: 220px) { .mp-entry-body + .mp-entry-open { display: none } }
+@container (max-width: 120px) { .mp-entry-icon { display: none } }
 .mp-entry-open {
   flex: none;
   display: inline-flex;
@@ -101,7 +109,8 @@ export const styles = `
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  overflow: hidden;
+  container: mp-tab / inline-size;
+  overflow: auto;
   background: var(--dsw-alias-bg-base);
 }
 .mp-placeholder { margin: 0; padding: 24px; color: var(--dsw-alias-label-secondary); font-size: 14px }
@@ -117,9 +126,9 @@ export const styles = `
 .mp-alerts p { margin: 2px 0 }
 
 /* Reader */
-.mp-viewer { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0 }
-.mp-toolbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 12px 24px 4px }
-.mp-toolbar-extra { display: flex; align-items: center; gap: 2px; margin-left: auto }
+.mp-viewer { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 240px; container: mp-viewer / inline-size }
+.mp-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 24px 4px }
+.mp-toolbar-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-left: auto }
 .mp-view-switch { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--mp-soft) }
 .meteo-plan .mp-tool-button {
   display: inline-flex;
@@ -160,15 +169,16 @@ export const styles = `
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 16px max(24px, calc((100% - 860px) / 2)) 96px;
+  padding: 16px max(24px, calc((100% - 860px) / 2)) 24px;
   border: 0;
   border-radius: 0;
   background: transparent;
   overscroll-behavior: contain;
-  scroll-padding-block: 16px 96px;
+  scrollbar-gutter: stable;
+  scroll-padding-block: 12px;
   user-select: text;
 }
-.mp-paper.mp-source { padding: 8px max(16px, calc((100% - 900px) / 2)) 96px }
+.mp-paper.mp-source { padding: 8px max(16px, calc((100% - 900px) / 2)) 24px }
 
 /* GitHub-flavored Markdown */
 .mp-markdown { font-size: 14px; line-height: 1.75 }
@@ -263,17 +273,71 @@ export const styles = `
 .mp-markdown .mp-image-alt,
 .mp-markdown .mp-plain-link { color: var(--dsw-alias-label-secondary) }
 .mp-markdown .mp-raw-html { white-space: pre-wrap; font-family: var(--mp-mono); font-size: .9em }
-.mp-markdown mark {
+.mp-paper mark.mp-comment-mark {
   padding: .04em 0;
   border-radius: 3px;
+  cursor: pointer;
   color: inherit;
-  background: var(--mp-mark);
-  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent);
+  background: var(--mp-tint);
+  box-shadow: inset 0 -1px color-mix(in srgb, var(--mp-accent) 48%, transparent);
+  transition: background-color .15s ease, box-shadow .15s ease;
 }
-.mp-markdown mark.mp-comment-mark { cursor: pointer; transition: background .15s ease }
-.mp-markdown mark.mp-comment-mark:hover { background: color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent) }
+.mp-paper mark.mp-comment-mark:hover { background: var(--mp-mark) }
+.mp-paper mark.mp-comment-mark[data-active='true'] {
+  background: color-mix(in srgb, var(--mp-accent) 28%, transparent);
+  box-shadow: inset 0 -2px var(--mp-accent);
+}
 
-/* Block wrappers stay layout-neutral; only the source view shows line numbers. */
+/* The rail contributes to row height, so dense annotations never cover the next block. */
+.mp-annotated {
+  --pin-size: 22px;
+  --pin-gap: 4px;
+  --pin-step: calc(var(--pin-size) + var(--pin-gap));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: start;
+}
+.mp-annotated > :first-child { min-width: 0; overflow-wrap: anywhere }
+.mp-annotated > p { line-height: max(1.75em, var(--pin-step)) }
+.mp-annotated > :is(h1, h2, h3, h4, h5, h6) { line-height: max(1.35em, var(--pin-step)) }
+.mp-annotated > pre, .mp-source-line.mp-annotated { line-height: max(1.6em, var(--pin-step)) }
+.mp-annotated table { line-height: max(1.55em, var(--pin-step)) }
+.mp-comment-rail {
+  --columns: 1;
+  position: relative;
+  width: calc(var(--columns) * var(--pin-step) - var(--pin-gap));
+  min-height: var(--pin-size);
+  column-gap: var(--pin-gap);
+  user-select: none;
+}
+@container mp-viewer (min-width: 290px) {
+  .mp-comment-rail:has(> :nth-child(2)) { --columns: 2 }
+}
+@container mp-viewer (min-width: 440px) {
+  .mp-comment-rail:has(> :nth-child(3)) { --columns: 3 }
+}
+.meteo-plan .mp-comment-pin {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: var(--pin-size);
+  height: var(--pin-size);
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--mp-accent) 28%, var(--mp-line));
+  border-radius: 8px 8px 8px 2px;
+  background: var(--mp-tint);
+  color: var(--mp-accent);
+  font: 600 11px/1 var(--mp-mono);
+}
+.mp-comment-pin::before { content: attr(data-number) }
+.meteo-plan .mp-comment-pin:is(:hover, :focus-visible) { background: var(--mp-mark); border-color: currentColor }
+.meteo-plan .mp-comment-pin[aria-pressed='true'] {
+  background: var(--mp-accent);
+  color: var(--dsw-alias-label-primary-foreground);
+  box-shadow: 0 0 0 2px var(--mp-mark);
+}
+.mp-comment-number { color: var(--mp-accent); font: 600 12px/1 var(--mp-mono) }
 .mp-block { position: relative }
 .mp-block-comment {
   position: absolute;
@@ -297,14 +361,6 @@ export const styles = `
 .mp-block:focus-within > .mp-block-comment { opacity: 1 }
 .meteo-plan .mp-block-comment:hover { background: var(--mp-tint) }
 
-.mp-comment-float {
-  position: absolute;
-  z-index: 6;
-  top: 2px;
-  right: 0;
-  width: min(340px, 100%);
-  pointer-events: none;
-}
 .mp-comment {
   min-width: 0;
   padding: 10px 12px;
@@ -312,12 +368,9 @@ export const styles = `
   border-radius: 10px;
   background: var(--mp-soft);
 }
-.mp-comment-bubble {
-  pointer-events: auto;
-  border-color: var(--mp-line-strong);
-  border-radius: 14px;
-  background: var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-base));
-  box-shadow: var(--mp-shadow);
+.mp-comment-detail {
+  border-color: color-mix(in srgb, var(--mp-accent) 40%, var(--mp-line));
+  background: var(--dsw-alias-bg-base);
 }
 .mp-comment-head { display: flex; align-items: center; gap: 8px; min-width: 0 }
 .mp-comment-anchor {
@@ -365,23 +418,24 @@ export const styles = `
 .mp-comment p { margin: 6px 0 0; white-space: pre-wrap }
 .mp-comment blockquote { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--mp-line-strong); color: var(--dsw-alias-label-secondary) }
 
-/* Selection comment composer */
+/* Keep the composer, detail and rebind actions in one bounded scroll area. */
+.mp-feedback {
+  flex: none;
+  max-height: 42%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0 24px 8px;
+  padding: 3px;
+}
 .mp-comment-composer {
-  position: absolute;
-  z-index: 10;
-  top: 56px;
-  right: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: min(340px, calc(100% - 16px));
   padding: 10px;
   border: 0.5px solid var(--mp-line-strong);
-  border-radius: 14px;
-  background: var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-base));
-  box-shadow: var(--mp-shadow);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-base);
 }
+.mp-comment-composer + .mp-comments { margin-top: 6px }
 .mp-composer-quote {
+  margin-bottom: 8px;
   padding-left: 9px;
   border-left: 2px solid var(--dsw-alias-brand-primary);
   color: var(--dsw-alias-label-secondary);
@@ -400,7 +454,7 @@ export const styles = `
 }
 .mp-composer-box:focus-within { border-color: var(--dsw-alias-brand-primary) }
 .mp-composer-box .mp-comment-input { min-height: 46px; margin: 0; padding: 0; resize: vertical; border: 0; background: transparent; outline: none }
-.mp-composer-actions { display: flex; align-items: center; gap: 6px }
+.mp-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px }
 .mp-composer-quote-action { margin-right: auto }
 .mp-composer-submit { height: 28px; padding: 0 12px; font-size: 12px }
 
@@ -427,14 +481,6 @@ export const styles = `
   text-overflow: ellipsis;
   box-shadow: var(--mp-shadow);
 }
-.mp-comments {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  max-height: 32%;
-  min-height: 0;
-  margin: 0 24px 10px;
-}
 .mp-comments-toggle {
   align-self: flex-start;
   display: inline-flex;
@@ -450,8 +496,6 @@ export const styles = `
 .mp-comments-toggle[aria-expanded='true']::before { transform: rotate(90deg) }
 .meteo-plan .mp-comments-toggle:hover { color: var(--dsw-alias-label-primary); background: var(--mp-hover) }
 .mp-comments-list {
-  min-height: 0;
-  overflow: auto;
   margin-top: 6px;
   padding: 8px 12px;
   border: 0.5px solid var(--mp-line);
@@ -557,17 +601,27 @@ export const styles = `
   user-select: none;
 }
 .mp-source-line:focus { background: var(--mp-tint); outline: none }
-.mp-source mark { color: inherit; background: var(--mp-mark); border-radius: 2px }
+@container mp-viewer (max-width: 460px) {
+  .mp-toolbar { padding: 10px 14px 4px }
+  .mp-paper { padding: 12px 14px 24px 26px }
+  .mp-paper.mp-source { padding: 8px 12px 24px }
+  .mp-source-line { padding-right: 0 }
+  .mp-feedback { margin: 0 12px 6px }
+  .mp-comment-head { gap: 4px; flex-wrap: wrap }
+  .mp-comment { padding: 8px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .meteo-plan.mp-entry, .meteo-plan .mp-comment-pin, .mp-paper mark.mp-comment-mark { transition: none }
+}
 
-@media (max-width: 720px) {
-  .mp-toolbar { padding: 10px 16px 4px }
+@container mp-tab (max-width: 460px) {
   .mp-alerts { margin: 10px 16px 0 }
-  .mp-paper { padding: 12px 24px 88px }
-  .mp-paper.mp-source { padding: 8px 12px 88px }
-  .mp-comments { margin: 0 16px 8px }
   .mp-note-area { padding: 0 16px 8px }
   .mp-draft { margin: 0 16px 8px }
-  .mp-footer { padding: 10px 16px }
+  .mp-footer { padding: 10px 16px; flex-wrap: wrap }
+  .mp-footer-actions { flex-wrap: wrap; max-width: 100% }
+  .mp-footer-status { flex: 1 1 auto }
+  .mp-footer .mp-button { height: auto; min-height: 32px; white-space: normal }
   .mp-block-comment { left: -24px; background: var(--dsw-alias-bg-base) }
 }
 

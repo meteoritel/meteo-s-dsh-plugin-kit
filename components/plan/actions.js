@@ -21,14 +21,17 @@ function pending(state) {
   return state.view.phase === PLAN_PHASES.pendingApproval && !state.active && !state.queue
 }
 
-async function snapshot(session, state, planId) {
+async function reviewFile(session, state, planId) {
   const view = planById(state.view, planId)
   if (!view) throw new PlanError('expired', 'Plan does not belong to this session')
   const isCurrent = state.view.planId === planId
   const { owner, history } = isCurrent ? state : state.previousReviews[planId]
   if (!isCurrent) await copyInheritedPlan(session, { owner, view })
+  return { files: planFiles(session.id, planId), view, history }
+}
 
-  const files = planFiles(session.id, planId)
+async function snapshot(session, state, planId) {
+  const { files, view, history } = await reviewFile(session, state, planId)
   let doc
   let diverged = false
   if (pinned(view)) {
@@ -75,6 +78,13 @@ export function createActions(ctx, stateOf) {
     return withPlanLock(agent.id, async () => {
       if (ctx.agents.get(agent.id) !== agent) throw new PlanError('expired', 'Session closed')
       const state = stateOf(agent)
+      if (request.action === 'fileInfo') {
+        const { files, view } = await reviewFile(agent.session, state, request.planId)
+        if (!pinned(view) && view.phase !== PLAN_PHASES.pendingApproval) {
+          throw new PlanError('expired', 'Plan is not available for review')
+        }
+        return { path: files.path }
+      }
       if (request.action === 'snapshot') {
         const doc = await snapshot(agent.session, state, request.planId)
         const known = request.known
