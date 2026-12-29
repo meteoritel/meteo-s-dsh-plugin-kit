@@ -14,6 +14,7 @@ const suites = [
   'tests/assembly/patch-host-smoke.mjs',
   'tests/native/runtime-smoke.mjs',
   'tests/ptc/runtime-smoke.mjs',
+  'tests/tool-calling/runtime-smoke.mjs',
   'tests/plan/runtime-smoke.mjs',
 ]
 
