@@ -100,6 +100,31 @@ async function runCode(agent, id, args) {
   return results[0].result
 }
 
+async function checkExternalBinding(agent) {
+  const parameters = {
+    type: 'object', required: ['query'],
+    properties: { query: { type: 'string', minLength: 1 } },
+  }
+  const shared = Object.freeze({
+    name: 'external_search', description: 'Return the query.', parameters,
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ query }) { return query },
+  })
+  const remove = ctx.tools.register(shared)
+  const { sdk } = await declaration(agent)
+  assert.match(sdk, /tools\.external_search:[\s\S]*query: string/)
+  const result = await runCode(agent, 'external-binding', {
+    description: 'Verify external binding schema projection',
+    code: "inspect(await tools.external_search({ query: 'from-sdk' }))",
+  })
+  assert.equal(result.isError, false, result.error?.message)
+  assert.match(result.value.logs.join(''), /from-sdk/)
+  assert.equal(ctx.tools.getRegistration(shared.name), shared)
+  assert.equal(shared.parameters.properties.query.minLength, 1)
+  remove()
+  assert.doesNotMatch((await declaration(agent)).sdk, /tools\.external_search/)
+}
+
 async function checkRead(agent, sdk) {
   const read = ctx.tools.getRegistration('read')
   const { offset, limit } = read.parameters.properties
@@ -228,6 +253,7 @@ try {
   assert.deepEqual(full.entry.parameters.required, ['code', 'description'])
   assert.doesNotMatch(full.entry.description, /escalation|Request wider access/)
   assert.match(full.entry.description, /current directory/)
+  await checkExternalBinding(agent)
   await checkRead(agent, full.sdk)
   assert.deepEqual(await declaration(other), restricted)
   setSandboxMode(agent.session, 'workspace-write')

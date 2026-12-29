@@ -1,4 +1,6 @@
 import { PtcToolRegistry } from '@deepseek-ai/dsh-tool-registry-ptc'
+import { JsonSchemaError, assertSupportedJsonSchema } from '@deepseek-ai/dsh-tools'
+import { normalizeJsonSchema } from './schema.js'
 import { withSessionPermissions } from './run-code.js'
 
 export { Config, inject } from '@deepseek-ai/dsh-tool-registry-ptc'
@@ -82,7 +84,22 @@ export function projectSdkInstructions(sdk, bindings) {
   return instructions + fileExamples(tools) + sdk.slice(end)
 }
 
+function projectBinding(tool) {
+  try {
+    assertSupportedJsonSchema(tool.parameters)
+    return tool
+  } catch (error) {
+    if (!(error instanceof JsonSchemaError)) throw error
+    return { ...tool, parameters: normalizeJsonSchema(tool.parameters) }
+  }
+}
+
 class PtcRegistry extends PtcToolRegistry {
+  // Only project schemas for the SDK and program dispatch. The Host owns the shared definitions.
+  bindings(scope, toolStep) {
+    return super.bindings(scope, toolStep).map(projectBinding)
+  }
+
   renderSdk(toolStep) {
     const sdk = super.renderSdk(toolStep)
     return projectSdkInstructions(sdk, this.bindings(toolStep.agent, toolStep))

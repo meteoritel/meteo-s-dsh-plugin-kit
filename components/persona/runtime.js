@@ -1,4 +1,4 @@
-import { PERSONA_SECTION_NAME, SUPPORTED_PRESETS } from './state.js'
+import { PERSONA_SECTION_NAME, AGENT_PRESET } from './state.js'
 
 export function createPersonaOverrideController({ systemPrompt, readState, resolvePersona }) {
   const roots = new Map()
@@ -8,7 +8,7 @@ export function createPersonaOverrideController({ systemPrompt, readState, resol
     const root = roots.get(agent)
     if (!root) return
     const target = readState(agent.session)
-    if (!SUPPORTED_PRESETS.includes(target.preset)) return
+    if (target.preset !== AGENT_PRESET) return
 
     const selection = root === agent ? target : readState(root.session)
     if (selection.enabled) return resolvePersona(selection.selectedPersonaId).doc

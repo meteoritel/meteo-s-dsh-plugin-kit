@@ -11,13 +11,13 @@ const { Context } = host('@deepseek-ai/cordis')
 const { createScope, scopeOf, scopeTarget } = host('@deepseek-ai/dsh-scope')
 const { ToolStep } = host('@deepseek-ai/dsh-tools/pipeline')
 const { default: Plan } = host('@deepseek-ai/dsh-plan-mode')
-const { meteo, api } = await withHostPeerResolution(anchor, async () => ({
+const { meteo, api, registry } = await withHostPeerResolution(anchor, async () => ({
+  registry: await import('dsh-meteo-plugin-kit/ptc/registry'),
   meteo: await import('../../components/plan/index.js'),
   api: await import('../../components/plan/http.js'),
 }))
 
-async function run(presetName) {
-  const ptc = presetName === 'ptc'
+async function run() {
   const ctx = new Context()
   const units = new Map()
   const events = []
@@ -27,9 +27,9 @@ async function run(presetName) {
   let wakes = 0
   let rejectExit = false
   let failSteer = false
-  const id = `trial-${presetName}`
+  const id = 'trial-ptc'
   const session = {
-    id, header: { id, agentPreset: presetName },
+    id, header: { id, agentPreset: 'ptc' },
     append(type, data) {
       if (rejectExit && type === 'plan/mode' && !data.active) throw new Error('Injected exit failure')
       const event = { type, data, seq: events.length }
@@ -85,7 +85,6 @@ async function run(presetName) {
     }
   }
   async function execute(name, args, tail = '') {
-    if (!ptc) return (await dispatch(name, args)).outer
     const code = `inspect(await tools.${name}(${JSON.stringify(args)}));${tail}`
     const { outer, nested } = await dispatch('run_code', { code, description: 'Exercise file tools' })
     const [first] = nested
@@ -118,12 +117,10 @@ async function run(presetName) {
     ctx.provide('sessionController', { resolveAgent: async () => ({ agent }) })
     ctx.provide('workspaceRegistry', workspaceRegistry)
     for (const name of ['system-prompt', 'tools', 'user-questions']) await ctx.plugin(host(`@deepseek-ai/dsh-${name}`).default)
-    if (ptc) {
-      for (const name of ['fs-local', 'working-directory', 'subprocess-local', 'sandbox-local', 'sandbox-policy', 'ptc-runtime-node']) {
-        await ctx.plugin(host(`@deepseek-ai/dsh-${name}`).default)
-      }
+    for (const name of ['fs-local', 'working-directory', 'subprocess-local', 'sandbox-local', 'sandbox-policy', 'ptc-runtime-node']) {
+      await ctx.plugin(host(`@deepseek-ai/dsh-${name}`).default)
     }
-    await ctx.plugin(host(`@deepseek-ai/dsh-tool-registry-${ptc ? 'ptc' : 'native'}`))
+    await ctx.plugin(registry)
     await ctx.plugin(api)
     assert.equal(route.auth, 'required')
     const preset = createScope(ctx, {})
@@ -172,11 +169,9 @@ async function run(presetName) {
     assert.equal(readableAfterFailure.value.revision, edit.value.revision)
     const tail = 'try { await tools.plan_file_write({content:"# Wrong",expectedRevision:null}) } catch (e) { inspect(e.message) }'
     assert.ok((await execute('plan_file_submit', { revision: edit.value.revision }, tail)).concludesTurn)
-    if (ptc) {
-      const blocked = events.findLast(e => e.type === 'tool/ptc-dispatch').data
-      assert.equal(blocked.name, 'plan_file_write')
-      assert.equal(blocked.isError, true)
-    }
+    const blocked = events.findLast(e => e.type === 'tool/ptc-dispatch').data
+    assert.equal(blocked.name, 'plan_file_write')
+    assert.equal(blocked.isError, true)
     rejectExit = true
     end()
     assert.equal(replay().view.exitReady, true)
@@ -230,11 +225,9 @@ async function run(presetName) {
     await writeFile(fresh.path, '# External\nnew')
     const stale = await request('approve', { revision: fresh.revision, expectedVersion: fresh.version, requestId: crypto.randomUUID() })
     assert.equal(stale.error.code, 'stale')
-    if (ptc) {
-      const approval = { revision: stale.latest.revision, expectedVersion: fresh.version, requestId: crypto.randomUUID() }
-      assert.equal((await request('approve', approval)).result.requestId, approval.requestId)
-      assert.equal(await status(), PLAN_STATUS.executing)
-    }
+    const approval = { revision: stale.latest.revision, expectedVersion: fresh.version, requestId: crypto.randomUUID() }
+    assert.equal((await request('approve', approval)).result.requestId, approval.requestId)
+    assert.equal(await status(), PLAN_STATUS.executing)
     start()
     const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue' }] }
     const accepted = await boundary([user])
@@ -257,34 +250,21 @@ async function run(presetName) {
     assert.equal(replay().view.planId, null)
     start()
     await boundary()
-    let cycleId
-    if (ptc) {
-      const code = [
-        "const first = await tools.plan_file_write({ content: '# Cycle\\r\\nalpha beta', expectedRevision: null })",
-        "const second = await tools.plan_file_edit({ baseRevision: first.revision, edits: [{ oldText: 'beta', newText: 'gamma' }] })",
-        "const third = await tools.plan_file_submit({ revision: second.revision })",
-        'inspect({ written: first.revision, edited: second.revision, submitted: third.revision })',
-      ].join('\n')
-      const { outer, nested } = await dispatch('run_code', { code, description: 'Exercise sequential plan tools' })
-      assert.ok(outer.concludesTurn, JSON.stringify(outer))
-      assert.deepEqual(nested.map(item => item.name), ['plan_file_write', 'plan_file_edit', 'plan_file_submit'])
-      const [written, edited, submitted] = nested.map(item => item.result.value)
-      assert.equal(edited.planId, written.planId)
-      assert.notEqual(edited.revision, written.revision)
-      assert.equal(submitted.revision, edited.revision)
-      assert.equal(submitted.planId, written.planId)
-      cycleId = written.planId
-    } else {
-      const write = await execute('plan_file_write', { content: '# Cycle\r\nalpha beta', expectedRevision: null })
-      assert.ok(!write.isError, JSON.stringify(write))
-      const edit = await execute('plan_file_edit', { baseRevision: write.value.revision,
-        edits: [{ oldText: 'beta', newText: 'gamma' }] })
-      assert.ok(!edit.isError, JSON.stringify(edit))
-      assert.equal(edit.value.planId, write.value.planId)
-      const submit = await execute('plan_file_submit', { revision: edit.value.revision })
-      assert.ok(submit.concludesTurn, JSON.stringify(submit))
-      cycleId = write.value.planId
-    }
+    const code = [
+      "const first = await tools.plan_file_write({ content: '# Cycle\\r\\nalpha beta', expectedRevision: null })",
+      "const second = await tools.plan_file_edit({ baseRevision: first.revision, edits: [{ oldText: 'beta', newText: 'gamma' }] })",
+      "const third = await tools.plan_file_submit({ revision: second.revision })",
+      'inspect({ written: first.revision, edited: second.revision, submitted: third.revision })',
+    ].join('\n')
+    const { outer, nested } = await dispatch('run_code', { code, description: 'Exercise sequential plan tools' })
+    assert.ok(outer.concludesTurn, JSON.stringify(outer))
+    assert.deepEqual(nested.map(item => item.name), ['plan_file_write', 'plan_file_edit', 'plan_file_submit'])
+    const [written, edited, submitted] = nested.map(item => item.result.value)
+    assert.equal(edited.planId, written.planId)
+    assert.notEqual(edited.revision, written.revision)
+    assert.equal(submitted.revision, edited.revision)
+    assert.equal(submitted.planId, written.planId)
+    const cycleId = written.planId
     assert.notEqual(cycleId, planId)
     end()
     assert.equal(replay().view.phase, 'pending_approval')
@@ -414,7 +394,7 @@ async function run(presetName) {
     assert.equal((await request('snapshot', { planId: retrySnapshot.planId })).error.code, 'expired')
     await scoped.dispose()
     await preset.dispose()
-    console.log(presetName, 'native, file tools, exit retry, HTTP review, replay and pin passed')
+    console.log('Agent Mode: native review, file tools, exit retry, HTTP review, replay and pin passed')
   } finally {
     await ctx.fiber.dispose()
   }
@@ -425,7 +405,7 @@ await mkdir(temp, { recursive: true })
 const home = await mkdtemp(path.join(temp, 'plan-smoke-'))
 process.env.DSH_HOME = home
 try {
-  for (const preset of ['standard', 'cordis', 'ptc']) await run(preset)
+  await run()
 } finally {
   if (path.dirname(home) === temp) await rm(home, { recursive: true, force: true })
 }

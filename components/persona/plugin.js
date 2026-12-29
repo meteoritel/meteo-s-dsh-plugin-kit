@@ -8,6 +8,7 @@ import { PersonaOperations } from './operations.js'
 import { createPersonaOverrideController } from './runtime.js'
 import { UserPersonaStore } from './store.js'
 import {
+  AGENT_PRESET,
   COMMAND_NAME,
   PROJECTION_KEY,
   createPersonaProjection,
@@ -66,6 +67,9 @@ export async function apply(ctx, config = {}) {
     handler: ({ agent, rawInput }) => {
       if (isSubagent(agent)) {
         return { kind: 'error', text: 'Change the persona in the root session.' }
+      }
+      if (projectionHandle.stateOf(agent.session).preset !== AGENT_PRESET) {
+        return { kind: 'error', text: 'Persona prompts are available only in Agent Mode.' }
       }
       let parsed
       try {

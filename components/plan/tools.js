@@ -44,7 +44,7 @@ const definitions = {
     },
   },
   [PLAN_TOOLS.submit]: {
-    description: 'Seal the current disk revision (starting with # <Title>) for user review and end this turn immediately without approval. Native mode: only and final tool call. PTC: final tool call before exiting cleanly.',
+    description: 'Seal the current disk revision (starting with # <Title>) for user review and end this turn immediately without approval. Make this the final tool call in run_code and exit cleanly.',
     parameters: {
       revision: stringField('Latest SHA-256 revision matching the current plan file.'),
     },

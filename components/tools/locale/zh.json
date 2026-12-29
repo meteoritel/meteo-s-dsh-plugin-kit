@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "工具声明与 PTC 修复",
-    "description": "完全权限下隐藏标准和创造模式原生工具及 PTC 的 run_code 提权参数。修复不兼容的工具参数格式，支持 PTC 的 grep 字面量搜索。"
+    "title": "智能体工具增强",
+    "description": "在完全权限下隐藏 run_code 的提权参数，修复不兼容的工具参数格式，并为 grep 提供字面量搜索。"
   }
 }

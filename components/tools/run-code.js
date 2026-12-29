@@ -1,4 +1,4 @@
-import { hasFullAccess, withoutEscalation } from './permissions.js'
+import { withoutEscalation } from './permissions.js'
 
 function groupedDescription(description, runtime) {
   if (runtime?.programFormat !== 'scoped-repl') return description
@@ -47,10 +47,11 @@ export function withSessionPermissions(ctx) {
           },
         }),
       })
-      const fullAccess = withoutEscalation(guided, 'program')
+      const fullAccess = withoutEscalation(guided)
       function entryFor(scope) {
-        if (!scope?.session || !ctx.get('sandboxPolicy')) return entry
-        return hasFullAccess(ctx, scope) ? fullAccess : guided
+        const policy = ctx.get('sandboxPolicy')
+        if (!scope?.session || !policy) return entry
+        return policy.resolve({ session: scope.session }).mode === 'danger-full-access' ? fullAccess : guided
       }
 
       return tools.setRoot({

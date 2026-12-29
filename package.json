@@ -1,8 +1,8 @@
 {
   "name": "dsh-meteo-plugin-kit",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": false,
-  "description": "Adds Coreutils Bash, session-aware tool schemas, PTC fixes, persona prompts and optional plan reviews to DeepSeek Harness.",
+  "description": "Adds Coreutils Bash, run_code enhancements, persona prompts and optional plan reviews to DeepSeek Harness Agent Mode.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -37,10 +37,6 @@
     "./bash/executor/locale/*.json": "./components/bash/locale/*.json",
     "./bash/terminal": "./components/bash/terminal.js",
     "./bash/terminal/locale/*.json": "./components/bash/locale/*.json",
-    "./ptc": "./components/tools/schema-guard.js",
-    "./ptc/locale/*.json": "./components/tools/locale/*.json",
-    "./native/registry": "./components/tools/native-registry.js",
-    "./native/registry/locale/*.json": "./components/tools/locale/*.json",
     "./ptc/registry": "./components/tools/ptc-registry.js",
     "./ptc/registry/locale/*.json": "./components/tools/locale/*.json",
     "./ptc/fs": "./components/tools/ptc-fs.js",
@@ -79,31 +75,32 @@
     "test:smoke": "node scripts/run-smoke.mjs",
     "test:runtime": "node tests/bash/runtime-smoke.mjs",
     "test:pwsh": "node tests/bash/pwsh-smoke.mjs",
-    "check:upstream": "node scripts/check-upstream-presets.mjs"
+    "check:upstream": "node scripts/run-smoke.mjs --upstream"
   },
   "engines": {
-    "dsh": "^0.4.0-rc.1"
+    "dsh": "^0.4.1-alpha.1"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-home-paths": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-home-paths": "^0.4.1-alpha.1",
     "zod": "^4.6.6"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.3.0",
-    "@deepseek-ai/dsh-llm": "^0.4.0-rc.1",
-    "@deepseek-ai/dsh-scope": "^0.4.0-rc.1",
-    "@deepseek-ai/dsh-bash-local": "^0.4.0-alpha.1",
-    "@deepseek-ai/dsh-bash-sandbox": "^0.4.0-alpha.1",
-    "@deepseek-ai/dsh-pwsh-sandbox": "^0.4.0-alpha.1",
-    "@deepseek-ai/dsh-sandbox": "^0.4.0-alpha.1",
-    "@deepseek-ai/dsh-terminal-bash": "^0.4.0-alpha.1",
-    "@deepseek-ai/dsh-tool-fs": "^0.4.0-alpha.1",
-    "@deepseek-ai/dsh-tool-fs-search": "^0.4.0-alpha.1",
-    "@deepseek-ai/dsh-tool-pwsh": "^0.4.0-alpha.1",
-    "@deepseek-ai/dsh-tool-pwsh-persistent": "^0.4.0-alpha.1",
-    "@deepseek-ai/dsh-tool-registry-ptc": "^0.4.0-rc.1",
-    "@deepseek-ai/dsh-tools": "^0.4.0-alpha.1",
-    "@deepseek-ai/schemastery": "^3.20.2-alpha.3"
+    "@deepseek-ai/cordis": "~4.3.1-alpha.1",
+    "@deepseek-ai/dsh-bash-local": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-bash-sandbox": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-llm": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-pwsh-sandbox": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-sandbox": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-scope": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-shell-local": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-terminal-bash": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-tool-bash": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-tool-fs": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-tool-fs-search": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-tool-pwsh": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-tool-registry-ptc": "^0.4.1-alpha.1",
+    "@deepseek-ai/dsh-tools": "^0.4.1-alpha.1",
+    "@deepseek-ai/schemastery": "^3.21.1-alpha.1"
   },
   "dsh": {
     "bundle": {

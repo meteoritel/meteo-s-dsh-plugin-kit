@@ -11,7 +11,7 @@
     "on": "On",
     "off": "Off",
     "unsupported": "Unsupported preset",
-    "unsupportedHint": "Persona prompt replacement supports these presets only: {presets}.",
+    "unsupportedHint": "Persona prompts are available only in Agent Mode.",
     "personasLabel": "Persona file",
     "missingFile": "Selected persona file is missing; using the default persona instead: ",
     "loading": "Loading…",

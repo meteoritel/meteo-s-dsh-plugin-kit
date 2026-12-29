@@ -6,10 +6,10 @@ import {
   PERSONA_SECTION_NAME,
   PROJECTION_KEY,
   STATE_VERSION,
-  SUPPORTED_PRESETS,
+  AGENT_PRESET,
 } from './protocol.js'
 
-export { COMMAND_NAME, PERSONA_SECTION_NAME, PROJECTION_KEY, STATE_VERSION, SUPPORTED_PRESETS }
+export { COMMAND_NAME, PERSONA_SECTION_NAME, PROJECTION_KEY, STATE_VERSION, AGENT_PRESET }
 
 export function parsePersonaCommandArgs(rawInput) {
   const trimmed = (rawInput || '').trim()
@@ -120,7 +120,7 @@ export function createPersonaProjection() {
       view(state) {
         return {
           preset: state.preset,
-          supported: SUPPORTED_PRESETS.includes(state.preset),
+          supported: state.preset === AGENT_PRESET,
           enabled: state.enabled,
           selectedPersonaId: state.selectedPersonaId,
         }

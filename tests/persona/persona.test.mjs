@@ -310,10 +310,10 @@ test('projection resumes pending commands by id and exposes only committed selec
   const committed = projection.apply(checkpoint, commandDone('b'))
   const failed = projection.apply(committed, commandDone('a', 'error'))
   const replayed = projection.apply(failed, commandDone('a'))
-  const supported = projection.apply(replayed, { type: 'agent-preset/selected', data: { agentPreset: 'cordis' } })
-  assert.deepEqual(supported, { preset: 'cordis', enabled: true, selectedPersonaId: 'beta-2', pending: {} })
+  const supported = projection.apply(replayed, { type: 'agent-preset/selected', data: { agentPreset: 'ptc' } })
+  assert.deepEqual(supported, { preset: 'ptc', enabled: true, selectedPersonaId: 'beta-2', pending: {} })
   const view = projection.wire.view(supported)
-  assert.deepEqual(view, { preset: 'cordis', supported: true, enabled: true, selectedPersonaId: 'beta-2' })
+  assert.deepEqual(view, { preset: 'ptc', supported: true, enabled: true, selectedPersonaId: 'beta-2' })
   assert.deepEqual(projection.wire.viewSchema.parse(view), view)
 })
 
@@ -489,8 +489,8 @@ test('a missing selection releases both prompt sections without a default and re
 
   const host = createFakePluginHost()
   const projection = await host.ctx.sessionProjections.register(createPersonaProjection())
-  const root = host.addAgent('root', 'standard', { events: [commandRun('a', 'on alpha'), commandDone('a')] })
-  const child = host.addAgent('child', 'cordis')
+  const root = host.addAgent('root', 'ptc', { events: [commandRun('a', 'on alpha'), commandDone('a')] })
+  const child = host.addAgent('child', 'ptc')
   const controller = createPersonaOverrideController({
     systemPrompt: host.ctx.systemPrompt,
     readState: projection.stateOf,
@@ -524,12 +524,12 @@ test('a missing selection releases both prompt sections without a default and re
 test('local spawn and fork use the live root selection from their first published step', async (t) => {
   const { host, personaDir } = createTreeFixture(t)
   await apply(host.ctx, { personaDir })
-  const root = host.addAgent('root', 'standard')
+  const root = host.addAgent('root', 'ptc')
   host.runCommand(root, 'on beta')
   const prefix = [...root.session.events]
   host.runCommand(root, 'select alpha')
 
-  const child = host.addAgent('spawn', 'standard', { origin: 'subagent', parentSession: root.id })
+  const child = host.addAgent('spawn', 'ptc', { origin: 'subagent', parentSession: root.id })
   const fork = host.addAgent('fork', 'ptc', { origin: 'subagent', parentSession: root.id, events: prefix })
   for (const agent of [child, fork]) {
     assert.deepEqual(host.prompts(agent), [], 'no child-local override before publication')
@@ -548,7 +548,7 @@ test('local spawn and fork use the live root selection from their first publishe
   assert.deepEqual(host.prompts(fork), ['beta body'])
 
   host.runCommand(root, 'off')
-  const late = host.addAgent('late', 'cordis', { origin: 'subagent', parentSession: root.id })
+  const late = host.addAgent('late', 'ptc', { origin: 'subagent', parentSession: root.id })
   host.publish(late, root)
   const tree = [root, child, fork, late]
   for (const agent of tree) assert.deepEqual(host.prompts(agent), [])
@@ -561,18 +561,18 @@ test('local spawn and fork use the live root selection from their first publishe
 test('nested agents follow the runtime root without crossing ordinary forks or other trees', async (t) => {
   const { host, personaDir } = createTreeFixture(t)
   await apply(host.ctx, { personaDir })
-  const root = host.addAgent('root', 'standard')
+  const root = host.addAgent('root', 'ptc')
   host.runCommand(root, 'on alpha')
-  const ordinaryFork = host.addAgent('ordinary', 'standard', { parentSession: root.id, events: root.session.events })
-  const otherRoot = host.addAgent('other', 'standard')
+  const ordinaryFork = host.addAgent('ordinary', 'ptc', { parentSession: root.id, events: root.session.events })
+  const otherRoot = host.addAgent('other', 'ptc')
   host.runCommand(otherRoot, 'on beta')
   const otherChild = host.addAgent('other-child', 'ptc', { origin: 'subagent', parentSession: otherRoot.id })
   host.publish(otherChild, otherRoot)
 
-  const parent = host.addAgent('parent', 'standard', { origin: 'subagent', parentSession: root.id })
+  const parent = host.addAgent('parent', 'ptc', { origin: 'subagent', parentSession: root.id })
   host.publish(parent, root)
   host.disposeAgent(parent)
-  const nested = host.addAgent('nested', 'cordis', { origin: 'subagent', parentSession: parent.id })
+  const nested = host.addAgent('nested', 'ptc', { origin: 'subagent', parentSession: parent.id })
   host.publish(nested, root)
   assert.deepEqual(host.prompts(nested), ['alpha body'])
   host.runCommand(root, 'off')
@@ -589,27 +589,33 @@ test('nested agents follow the runtime root without crossing ordinary forks or o
 test('preset support is evaluated on the target, independently of the root preset', async (t) => {
   const { host, personaDir } = createTreeFixture(t)
   await apply(host.ctx, { personaDir })
-  const root = host.addAgent('root', 'standard')
+  const root = host.addAgent('root', 'ptc')
   host.runCommand(root, 'on alpha')
   const child = host.addAgent('child', 'minimal', { origin: 'subagent', parentSession: root.id })
   host.publish(child, root)
   assert.deepEqual(host.prompts(child), [])
-  host.append(child, { type: 'agent-preset/selected', data: { agentPreset: 'standard' } })
+  host.append(child, { type: 'agent-preset/selected', data: { agentPreset: 'ptc' } })
   assert.deepEqual(host.prompts(child), ['alpha body'])
   host.append(root, { type: 'agent-preset/selected', data: { agentPreset: 'minimal' } })
   assert.deepEqual(host.prompts(root), [])
   assert.deepEqual(host.prompts(child), ['alpha body'])
-  host.append(child, { type: 'agent-preset/selected', data: { agentPreset: 'chat' } })
-  assert.deepEqual(host.prompts(child), [])
+  assert.equal(host.runCommand(root, 'off').kind, 'error')
+  for (const agentPreset of ['standard', 'cordis', 'minimal', 'chat']) {
+    host.append(child, { type: 'agent-preset/selected', data: { agentPreset } })
+    assert.deepEqual(host.prompts(child), [], agentPreset)
+    assert.equal(host.projectionDef.wire.view(host.stateOf(child.session)).supported, false)
+  }
+  host.append(child, { type: 'agent-preset/selected', data: { agentPreset: 'ptc' } })
+  assert.deepEqual(host.prompts(child), ['alpha body'])
 })
 
 test('reload binds published children, waits for publication and discards cold instances', async (t) => {
   const { host, personaDir } = createTreeFixture(t)
-  const root = host.addAgent('root', 'standard', { events: [commandRun('c1', 'on alpha'), commandDone('c1')] })
+  const root = host.addAgent('root', 'ptc', { events: [commandRun('c1', 'on alpha'), commandDone('c1')] })
   const meta = { origin: 'subagent', parentSession: root.id }
-  const child = host.addAgent('child', 'standard', meta)
+  const child = host.addAgent('child', 'ptc', meta)
   host.publish(child, root)
-  const pending = host.addAgent('pending', 'standard', meta)
+  const pending = host.addAgent('pending', 'ptc', meta)
   await apply(host.ctx, { personaDir })
   assert.deepEqual(host.prompts(child), ['alpha body'])
   assert.deepEqual(host.prompts(pending), [])
@@ -621,7 +627,7 @@ test('reload binds published children, waits for publication and discards cold i
   host.disposeAgent(child)
   assert.deepEqual(host.prompts(child), [])
   host.runCommand(root, 'select beta')
-  const resumed = host.addAgent(child.id, 'standard', { ...meta, events: child.session.events })
+  const resumed = host.addAgent(child.id, 'ptc', { ...meta, events: child.session.events })
   host.publish(resumed, root)
   assert.deepEqual(host.prompts(resumed), ['beta body'])
   host.runCommand(root, 'off')
@@ -638,7 +644,7 @@ test('reload binds published children, waits for publication and discards cold i
 
 test('reload does not swallow unrelated ownership errors', async (t) => {
   const { host, personaDir } = createTreeFixture(t)
-  host.addAgent('child', 'standard', { origin: 'subagent', parentSession: 'root' })
+  host.addAgent('child', 'ptc', { origin: 'subagent', parentSession: 'root' })
   const failure = new Error('Unexpected ownership failure')
   host.ctx.subagents.rootOf = () => { throw failure }
   await assert.rejects(apply(host.ctx, { personaDir }), (error) => error === failure)
@@ -646,7 +652,7 @@ test('reload does not swallow unrelated ownership errors', async (t) => {
 
 test('registered owner API maps conflicts, persists overrides and restores the selected import', async (t) => {
   const { host, userDir, personaDir } = createTreeFixture(t, { withWebServer: true })
-  const existing = host.addAgent('s1', 'standard')
+  const existing = host.addAgent('s1', 'ptc')
   await apply(host.ctx, { personaDir })
   assert.equal(host.routes.length, 1)
   const [route] = host.routes
@@ -712,7 +718,7 @@ test('registered owner API maps conflicts, persists overrides and restores the s
 
 test('headless activation injects the bundled default and can select user documents', async (t) => {
   const { host, userDir } = createTreeFixture(t, {})
-  const agent = host.addAgent('s1', 'standard')
+  const agent = host.addAgent('s1', 'ptc')
   const bundledDefault = fs.readFileSync(new URL('../../components/persona/personas/default.md', import.meta.url), 'utf8')
   const defaultBody = parsePersonaMarkdown(bundledDefault).body
   writeUserPersona(userDir, { id: 'custom', name: 'Custom', body: 'Headless persona' })

@@ -10,9 +10,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const runtime = process.env.DSH_NODE_EXECUTABLE || process.execPath
 const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
 
-const suites = [
+const suites = process.argv.includes('--upstream') ? ['scripts/check-upstream-presets.mjs'] : [
   'tests/assembly/patch-host-smoke.mjs',
-  'tests/native/runtime-smoke.mjs',
   'tests/ptc/runtime-smoke.mjs',
   'tests/tool-calling/runtime-smoke.mjs',
   'tests/plan/runtime-smoke.mjs',

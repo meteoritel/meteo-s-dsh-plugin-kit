@@ -1,4 +1,5 @@
 import z from '@deepseek-ai/schemastery'
+import { LocalShellConfigFields } from '@deepseek-ai/dsh-shell-local'
 import { SandboxBashExecutor } from '@deepseek-ai/dsh-bash-sandbox'
 import {
   bashCommandArgv,
@@ -13,12 +14,7 @@ export const name = 'meteo-bash'
 export const inject = ['subprocess', 'sandbox', 'sandboxPolicy']
 
 export const Config = z.object({
-  cwd: z.string().volatile(),
-  timeoutMs: z.number().default(120000).volatile(),
-  maxTimeoutMs: z.number().default(600000).volatile(),
-  maxOutputBytes: z.number().default(64000).volatile(),
-  maxSpillBytes: z.number().default(64 * 1024 * 1024).volatile(),
-  graceMs: z.number().default(3000).volatile(),
+  ...LocalShellConfigFields,
   ...coreutilsPathSchema(z),
 })
 
@@ -46,31 +42,15 @@ export class CoreutilsBashExecutor extends SandboxBashExecutor {
   }
 
   argv(spec) {
-    const command = typeof spec === 'string' ? spec : spec.command
-    return bashCommandArgv(this.runtime(), command)
-  }
-
-  spawnSpec(spec, argv, stdoutMaxBytes, signal) {
-    const spawn = super.spawnSpec(spec, argv, stdoutMaxBytes, signal)
-    return {
-      ...spawn,
-      env: runtimeEnvironment(this.runtime(), spawn.env),
-    }
+    return bashCommandArgv(this.runtime(), spec.command)
   }
 
   confine(command, policy, signal) {
-    return this.ctx.sandbox.confine(this.argv(command), policy, signal)
+    return this.ctx.sandbox.confine(bashCommandArgv(this.runtime(), command), policy, signal)
   }
 
-  async execute(spec) {
-    const { mode } = spec.sandboxPolicy
-    // Confined modes delegate polymorphically through SandboxBashExecutor -> this.confine().
-    if (mode !== 'danger-full-access') return super.execute(spec)
-    // LocalBashExecutor.execute hardcodes `[executable, '-c', command]` without --noprofile --norc.
-    return CoreutilsBashExecutor.decorateResult(
-      await this.executeArgv(spec, this.argv(spec)),
-      result => ({ ...result, sandbox: { mode, denied: false } }),
-    )
+  execute(spec) {
+    return super.execute({ ...spec, env: runtimeEnvironment(this.runtime(), spec.env) })
   }
 }
 

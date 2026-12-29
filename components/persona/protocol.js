@@ -9,7 +9,7 @@ export const PERSONA_SECTION_NAME = 'deployment:persona-prefix'
 export const PERSONA_ID_PATTERN = /^[a-z0-9-]+$/
 export const PERSONA_FORMAT_VERSION = 1
 export const STATE_VERSION = 4
-export const SUPPORTED_PRESETS = Object.freeze(['standard', 'ptc', 'cordis'])
+export const AGENT_PRESET = 'ptc'
 
 export const PANE_KEY = 'coreutils-persona'
 export const LOCALE_NS = 'coreutils-persona'

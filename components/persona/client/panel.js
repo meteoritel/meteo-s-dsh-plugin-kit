@@ -1,11 +1,7 @@
 import { useStyleSheet } from '../../../shared/client/styles.js'
-import { PANE_KEY, personaCommand, PROJECTION_KEY, SUPPORTED_PRESETS } from '../protocol.js'
+import { PANE_KEY, personaCommand, PROJECTION_KEY } from '../protocol.js'
 import { resolvePersonaLibraryState } from './store.js'
 import { styles } from './styles.js'
-
-function formatUnsupportedHint(template) {
-  return template.replace('{presets}', SUPPORTED_PRESETS.join(', '))
-}
 
 export function createPersonaPanel(React) {
   const h = React.createElement
@@ -156,7 +152,7 @@ export function createPersonaPanel(React) {
     if (!view.supported || isSubagent) {
       const hintText = view.supported
         ? props.t('followsRootHint')
-        : formatUnsupportedHint(props.t('unsupportedHint'))
+        : props.t('unsupportedHint')
       controls.push(h('div', { key: 'hint', className: 'mpe-muted', style: { padding: '2px 8px 6px' } }, hintText))
     } else {
       controls.push(h('div', { key: 'list-label', className: 'mpe-muted', style: { padding: '8px 8px 2px' } }, props.t('personasLabel')))

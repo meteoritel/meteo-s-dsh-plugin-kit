@@ -11,7 +11,7 @@
     "on": "开启",
     "off": "关闭",
     "unsupported": "当前预设不支持",
-    "unsupportedHint": "人格提示词替换仅支持以下预设：{presets}。",
+    "unsupportedHint": "仅智能体模式支持替换人格提示词。",
     "personasLabel": "人格文件",
     "missingFile": "所选人格文件已不存在，正在使用默认人格：",
     "loading": "读取中…",

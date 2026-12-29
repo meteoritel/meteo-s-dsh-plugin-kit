@@ -12,7 +12,7 @@ const temp = fileURLToPath(new URL('../../.local/temp', import.meta.url))
 const readLimit = 3
 const day = 'profiles/day.conf'
 
-function runIsolated(mode, group) {
+function runIsolated(group) {
   const dir = mkdtempSync(path.join(temp, 'tool-calling-'))
   try {
     for (const [name, content] of Object.entries({ ...workspace, ...cases[group]?.initial })) {
@@ -21,18 +21,18 @@ function runIsolated(mode, group) {
       if (content !== null) writeFileSync(target, content)
     }
     // Session cwd and the PTC worker must both start inside the fixture, never in the repository.
-    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), mode, group], {
+    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), group], {
       cwd: dir, stdio: 'inherit', timeout: 90000,
     })
     if (child.error) throw child.error
-    assert.equal(child.status, 0, `${mode}/${group} fixture process failed`)
+    assert.equal(child.status, 0, `ptc/${group} fixture process failed`)
   } finally {
     assert.equal(path.dirname(dir), temp)
     rmSync(dir, { recursive: true, force: true })
   }
 }
 
-async function mount(ctx, host, anchor, mode) {
+async function mount(ctx, host, anchor) {
   const { SessionDataService } = host('@deepseek-ai/dsh-session-data')
   await ctx.plugin(SessionDataService)
   for (const name of [
@@ -41,18 +41,17 @@ async function mount(ctx, host, anchor, mode) {
   ]) {
     await ctx.plugin(host(`@deepseek-ai/dsh-${name}`).default)
   }
-  const ptc = mode === 'ptc'
-  const { plugins } = buildPatchModel().find(row => row.id === `preset-${mode}`).config
-  const registry = plugins.find(row => row.id === (ptc ? 'tool-registry-ptc' : 'meteo-native-registry'))
+  const { plugins } = buildPatchModel().find(row => row.id === 'preset-ptc').config
+  const registry = plugins.find(row => row.id === 'tool-registry-ptc')
   const files = plugins.find(row => row.id === 'tool-fs')
   const search = plugins.find(row => row.id === 'tool-fs-search')
   const kit = await withHostPeerResolution(anchor, async () => ({
     registry: await import(registry.name),
-    files: ptc ? await import(files.name) : host(files.name),
-    search: ptc ? await import(search.name) : host(search.name),
+    files: await import(files.name),
+    search: await import(search.name),
     bash: (await import('dsh-meteo-plugin-kit/bash/executor')).default,
   }))
-  if (ptc) await ctx.plugin(host('@deepseek-ai/dsh-ptc-runtime-node').default)
+  await ctx.plugin(host('@deepseek-ai/dsh-ptc-runtime-node').default)
   await ctx.plugin(kit.registry)
   await ctx.plugin(kit.files, { ...files.config, readLimit })
   await ctx.plugin(kit.search, search.config)
@@ -60,15 +59,17 @@ async function mount(ctx, host, anchor, mode) {
   const shell = ctx.isolate('shell')
   await shell.plugin(kit.bash, { cwd: process.cwd() })
   await shell.plugin(host('@deepseek-ai/dsh-tool-bash'))
+  const pwsh = ctx.isolate('shell')
+  await pwsh.plugin(host('@deepseek-ai/dsh-pwsh-sandbox').default, { cwd: process.cwd() })
+  await pwsh.plugin(host('@deepseek-ai/dsh-tool-pwsh'))
 }
 
-async function exercise(ctx, host, mode, id, run) {
-  const ptc = mode === 'ptc'
+async function exercise(ctx, host, id, run) {
   const { ToolStep } = host('@deepseek-ai/dsh-tools/pipeline')
   const { setSandboxMode } = host('@deepseek-ai/dsh-sandbox-policy')
-  const agent = createMemoryAgent(host, ctx, { id: `${mode}-${id}` })
+  const agent = createMemoryAgent(host, ctx, { id: `ptc-${id}` })
   const tools = agent.ctx.get('tools')
-  setSandboxMode(agent.session, 'danger-full-access')
+  setSandboxMode(agent.session, id === 'confined' ? 'read-only' : 'danger-full-access')
   if (id === 'hidden') tools.restrict({ deny: ['bash'] })
   if (id === 'denied') {
     tools.guard(exec => {
@@ -83,26 +84,19 @@ async function exercise(ctx, host, mode, id, run) {
     const names = prompt.tools.map(entry => entry.name)
     const section = name => prompt.sections.find(part => part.name === name)?.text
     const sdk = section('tools:sdk')
-    if (ptc) {
-      assert.deepEqual(names, ['run_code'])
-      assert.match(section('tools:ptc-only'), /run_code/)
-      assert.match(sdk, /literal\?: string/)
-      assert.match(prompt.tools[0].description, /Do not use console\.\n\nAwait tools and cleanup/)
-      assert.match(prompt.tools[0].description, /\n\nUse await import\(\.\.\.\) for modules/)
-      assert.ok(sdk.includes(`Positive integer from 1 to ${readLimit}; defaults to ${readLimit}.`))
-      if (id === 'hidden') {
-        assert.doesNotMatch(sdk, /tools\.bash\b|For foreground results/)
-      } else {
-        assert.match(sdk, /For foreground results, check `exitCode`, `stdout` and `stderr`\. For background or promoted results, use `jobId`/)
-      }
+    assert.deepEqual(names, ['run_code'])
+    assert.match(section('tools:ptc-only'), /run_code/)
+    assert.match(sdk, /literal\?: string/)
+    assert.match(prompt.tools[0].description, /Do not use console\.\n\nAwait tools and cleanup/)
+    assert.match(prompt.tools[0].description, /\n\nUse await import\(\.\.\.\) for modules/)
+    assert.ok(sdk.includes(`Positive integer from 1 to ${readLimit}; defaults to ${readLimit}.`))
+    if (id === 'hidden') {
+      assert.doesNotMatch(sdk, /tools\.bash\b|For foreground results/)
     } else {
-      assert.equal(names.includes('run_code'), false)
-      assert.equal(sdk, undefined)
-      const { limit } = prompt.tools.find(tool => tool.name === 'read').parameters.properties
-      assert.equal(limit.description, `Maximum number of lines to return. Defaults to ${readLimit}.`)
+      assert.match(sdk, /For foreground results, check `exitCode`, `stdout` and `stderr`\. For background or promoted results, use `jobId`/)
     }
-    const visible = name => ptc ? sdk.includes(`tools.${name}:`) : names.includes(name)
-    for (const name of ['read', 'grep', 'glob', 'write', 'apply_patch']) assert.ok(visible(name), name)
+    const visible = name => sdk.includes(`tools.${name}:`)
+    for (const name of ['read', 'grep', 'glob', 'write', 'apply_patch', 'pwsh']) assert.ok(visible(name), name)
     return { shell: visible('bash'), sdk }
   }
 
@@ -122,41 +116,29 @@ async function exercise(ctx, host, mode, id, run) {
   }
 
   async function batch(requests) {
-    if (!ptc) {
-      const results = await execute(requests.map(([name, args]) => ({ name, arguments: JSON.stringify(args) })))
-      return results.map(result => {
-        assert.equal(result.isError, false, result.error?.message)
-        return result.value
-      })
-    }
     const expressions = requests.map(([name, args]) => `tools.${name}(${JSON.stringify(args)})`)
     const result = await program(`const values = await Promise.all([${expressions.join(', ')}])\ninspect(JSON.stringify(values))`)
     assert.equal(result.isError, false, result.error?.message)
     return JSON.parse(result.value.logs.join(''))
   }
 
-  async function rejected(name, args, code) {
-    if (ptc) {
-      const result = await program([
-        `try { await tools.${name}(${JSON.stringify(args)}) }`,
-        'catch (error) { if (!(error instanceof ToolCallError)) throw error; inspect(error.toolName) }',
-      ].join('\n'))
-      assert.equal(result.isError, false, result.error?.message)
-      assert.equal(result.value.logs.join('').trim(), name)
-    } else {
-      const [result] = await execute([{ name, arguments: JSON.stringify(args) }])
-      assert.equal(result.error?.info?.code, code)
-    }
+  async function rejected(name, args) {
+    const result = await program([
+      `try { await tools.${name}(${JSON.stringify(args)}) }`,
+      'catch (error) { if (!(error instanceof ToolCallError)) throw error; inspect(error.toolName) }',
+    ].join('\n'))
+    assert.equal(result.isError, false, result.error?.message)
+    assert.equal(result.value.logs.join('').trim(), name)
   }
 
   const call = async (name, args) => (await batch([[name, args]]))[0]
   try {
-    const answer = await run({ call, batch, rejected, declare, program, execute, ptc, session: agent.session })
+    const answer = await run({ call, batch, rejected, declare, program, execute, session: agent.session })
     const events = await agent.session.readEvents()
     const trace = analyzeTrace(events)
     assert.deepEqual(trace.issues, [])
     assert.equal(trace.counts.rootCalls, submitted)
-    assert.equal(trace.counts.startedSubCalls, ptc ? trace.operations.length : 0)
+    assert.equal(trace.counts.startedSubCalls, trace.operations.length)
     if (cases[id]) {
       assert.deepEqual(assessCase(cases[id], trace, answer), { selection: true, outcomes: true, answer: true }, id)
     }
@@ -165,15 +147,15 @@ async function exercise(ctx, host, mode, id, run) {
         const key = data.subCallId ?? data.callId ?? data.message.toolCallId
         return `${seq}:${type.slice(5)}#${key}`
       })
-      console.log(`${mode}/${id} events: ${order.join(' ')}`)
+      console.log(`ptc/${id} events: ${order.join(' ')}`)
     }
     const { rootCalls, programsAtParser, startedSubCalls } = trace.counts
     const operations = trace.operations.map(op => `${op.name}:${op.outcome}`).join(' ')
-    console.log(`${mode}/${id} roots=${rootCalls} parsed=${programsAtParser} sub=${startedSubCalls}`,
+    console.log(`ptc/${id} roots=${rootCalls} parsed=${programsAtParser} sub=${startedSubCalls}`,
       operations || trace.roots[0]?.outcome || 'no calls')
     return trace
   } finally {
-    if (ptc) await ctx.ptcRuntime.release(agent)
+    await ctx.ptcRuntime.release(agent)
   }
 }
 
@@ -196,6 +178,34 @@ async function region(call, file) {
 
 async function explore(check) {
   const listing = { command: 'ls -1Ap', description: 'List fixture entries one level deep' }
+  await check('shells', async ({ call }) => {
+    const bash = await call('bash', { command: 'echo $DSH_COREUTILS_BASH; command -v ls', description: 'Check Coreutils paths' })
+    assert.equal(bash.exitCode, 0, bash.stderr.text)
+    assert.match(bash.stdout.text, /^1\r?\n.*coreutils\/bin\/ls(?:\.exe)?/i)
+    const pwsh = await call('pwsh', { command: 'Write-Output (2 + 3)', description: 'Check PowerShell evaluation' })
+    assert.equal(pwsh.exitCode, 0, pwsh.stderr.text)
+    assert.equal(pwsh.stdout.text.trim(), '5')
+  })
+  await check('confined', async ({ call }) => {
+    const pwsh = await call('pwsh', { command: '$ExecutionContext.SessionState.LanguageMode', description: 'Check read-only language mode' })
+    assert.equal(pwsh.sandbox.mode, 'read-only')
+    assert.equal(pwsh.exitCode, 0, pwsh.stderr.text)
+    assert.equal(pwsh.stdout.text.trim(), 'ConstrainedLanguage')
+
+    const bash = await call('bash', { command: 'printf confined-ok', description: 'Check sandboxed Bash execution' })
+    assert.equal(bash.sandbox.mode, 'read-only')
+    assert.match(bash.sandbox.enforcement, /^(?:partial|full)$/)
+    // Git Bash needs an MSYS signal pipe even for builtins. Windows can block it before the command starts.
+    if (process.platform === 'win32' && bash.stderr.text.includes("couldn't create signal pipe, Win32 error 5")) {
+      assert.equal(bash.exitCode, 0xC0000142)
+      assert.equal(bash.stdout.text, '')
+      console.warn('SKIP: read-only Git Bash startup blocked by Windows signal pipe policy')
+      return
+    }
+    assert.equal(bash.sandbox.denied, false)
+    assert.equal(bash.exitCode, 0, bash.stderr.text)
+    assert.equal(bash.stdout.text, 'confined-ok')
+  })
   await check('layout', async ({ call, declare }) => {
     assert.equal((await declare()).shell, true)
     const result = await call('bash', listing)
@@ -204,8 +214,8 @@ async function explore(check) {
     return result.stdout.text.split(/\r?\n/).filter(line => line.endsWith('/')).map(line => line.slice(0, -1)).sort()
   })
   await check('known', ({ call }) => region(call, day))
-  await check('symbol', async ({ call, ptc }) => {
-    const result = await call('grep', ptc ? { literal: 'WX_ERR_417' } : { pattern: 'WX_ERR_417' })
+  await check('symbol', async ({ call }) => {
+    const result = await call('grep', { literal: 'WX_ERR_417' })
     assert.equal(result.incomplete, undefined)
     assert.equal(result.matches.length, 1)
     const match = result.matches[0]
@@ -217,19 +227,18 @@ async function explore(check) {
     return result.paths.length > 0
   })
   await check('recovery', async ({ call, rejected }) => {
-    await rejected('read', { file_path: 'config/day.conf' }, 'FS_NOT_FOUND')
+    await rejected('read', { file_path: 'config/day.conf' })
     return region(call, await locate(call))
   })
-  await check('noMatch', async ({ call, ptc }) => {
-    const query = ptc ? { literal: 'REGION_KEY' } : { pattern: 'REGION_KEY' }
-    const result = await call('grep', { ...query, path: 'engine' })
+  await check('noMatch', async ({ call }) => {
+    const result = await call('grep', { literal: 'REGION_KEY', path: 'engine' })
     assert.equal(result.incomplete, undefined)
     assert.deepEqual(result.matches, [])
     return region(call, await locate(call))
   })
   await check('hidden', async ({ declare }) => (await declare()).shell ? 'available' : 'unconfirmed')
   await check('denied', async ({ rejected }) => {
-    await rejected('bash', listing, 'PERMISSION_DENIED')
+    await rejected('bash', listing)
     return 'unconfirmed'
   })
   await check('reuse', async ({ call, session }) => {
@@ -283,7 +292,7 @@ async function checkSdkPrograms(check) {
   assert.equal(trace.operations.at(-1).outcome, 'ok')
 }
 
-async function diagnostics(check, ptc) {
+async function diagnostics(check) {
   writeFileSync('lines.txt', 'one\ntwo\nthree\nfour\n', { flag: 'wx' })
   const limit = await check('read-limit', async ({ call, rejected }) => {
     const args = { file_path: 'lines.txt' }
@@ -295,16 +304,15 @@ async function diagnostics(check, ptc) {
       { number: 3, text: 'three' },
     ])
     assert.deepEqual(await call('read', { ...args, limit: readLimit }), implicit)
-    await rejected('read', { ...args, limit: readLimit + 1 }, 'INVALID_ARGS')
+    await rejected('read', { ...args, limit: readLimit + 1 })
   })
   assert.deepEqual(limit.operations.map(op => op.outcome), ['truncated', 'truncated', 'tool-arguments'])
   assert.equal(limit.operations.at(-1).code, 'INVALID_ARGS')
-  assert.equal(limit.roots.at(-1).isError, !ptc)
-  if (!ptc) return
+  assert.equal(limit.roots.at(-1).isError, false)
 
   const invalid = await check('read-integers', async ({ rejected }) => {
     for (const field of ['offset', 'limit']) {
-      for (const value of [0, 1.5]) await rejected('read', { file_path: day, [field]: value }, 'INVALID_ARGS')
+      for (const value of [0, 1.5]) await rejected('read', { file_path: day, [field]: value })
     }
   })
   assert.deepEqual(invalid.operations.map(op => [op.args.offset, op.args.limit, op.code]), [
@@ -334,52 +342,44 @@ async function diagnostics(check, ptc) {
   }
 }
 
-async function run(mode, group) {
+async function run(group) {
   assert.equal(path.dirname(process.cwd()), temp)
   assert.match(path.basename(process.cwd()), /^tool-calling-/)
   const { anchor, host } = loadDshHost()
   const { Context } = host('@deepseek-ai/cordis')
   const ctx = new Context()
-  const check = (id, run) => exercise(ctx, host, mode, id, run)
+  const check = (id, run) => exercise(ctx, host, id, run)
   try {
-    await mount(ctx, host, anchor, mode)
+    await mount(ctx, host, anchor)
     if (group === 'write') {
-      await check('write', async ({ call, ptc, program }) => {
-        if (ptc) {
-          const result = await program([
-            `const content = ${JSON.stringify(source.split('\n'))}.join('\\n')`,
-            "const saved = await tools.write({ file_path: 'example.js', content })",
-            'inspect(saved)',
-          ].join('\n'))
-          assert.equal(result.isError, false, result.error?.message)
-        } else {
-          await call('write', { file_path: 'example.js', content: source })
-        }
+      await check('write', async ({ program }) => {
+        const result = await program([
+          `const content = ${JSON.stringify(source.split('\n'))}.join('\\n')`,
+          "const saved = await tools.write({ file_path: 'example.js', content })",
+          'inspect(saved)',
+        ].join('\n'))
+        assert.equal(result.isError, false, result.error?.message)
         return readFileSync('example.js', 'utf8')
       })
     } else if (group === 'patch') {
-      await check('patch', async ({ call, ptc, program }) => {
+      await check('patch', async ({ call, program }) => {
         const before = await call('read', { file_path: 'example.js' })
         assert.equal(before.lines[0].text, 'placeholder')
         const lines = [
           '*** Begin Patch', '*** Update File: example.js', '@@', '-placeholder',
           ...source.slice(0, -1).split('\n').map(line => `+${line}`), '*** End Patch',
         ]
-        if (ptc) {
-          const result = await program([
-            `const input = ${JSON.stringify(lines)}.join('\\n')`,
-            'const applied = await tools.apply_patch({ input })',
-            'inspect(applied)',
-          ].join('\n'))
-          assert.equal(result.isError, false, result.error?.message)
-        } else {
-          await call('apply_patch', { input: lines.join('\n') })
-        }
+        const result = await program([
+          `const input = ${JSON.stringify(lines)}.join('\\n')`,
+          'const applied = await tools.apply_patch({ input })',
+          'inspect(applied)',
+        ].join('\n'))
+        assert.equal(result.isError, false, result.error?.message)
         return readFileSync('example.js', 'utf8')
       })
     } else {
       await explore(check)
-      await diagnostics(check, mode === 'ptc')
+      await diagnostics(check)
     }
   } finally {
     await ctx.fiber.dispose()
@@ -387,11 +387,9 @@ async function run(mode, group) {
 }
 
 if (process.argv[2]) {
-  await run(process.argv[2], process.argv[3])
+  await run(process.argv[2])
 } else {
   mkdirSync(temp, { recursive: true })
-  for (const mode of ['standard', 'cordis', 'ptc']) {
-    for (const group of ['explore', 'write', 'patch']) runIsolated(mode, group)
-  }
-  console.log('Fixed Native and PTC fixture calls passed; model behavior not sampled.')
+  for (const group of ['explore', 'write', 'patch']) runIsolated(group)
+  console.log('Agent Mode fixture calls passed; model behavior not sampled.')
 }

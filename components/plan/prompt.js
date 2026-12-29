@@ -10,7 +10,7 @@ export const planning = `The following instructions apply only while plan mode i
 ## Workflow
 
 1. **Research & Clarify (Read-Only)**:
-   - Batch independent read-only reads, searches, static analysis, and non-mutating shell checks (parallel calls in native mode or batched steps in PTC \`run_code\`) so every path, symbol, dependency, and constraint is grounded in actual code. Share brief 1–2 sentence progress updates at natural milestones so the user can follow your research. Reuse existing helpers and patterns over new machinery.
+   - Batch independent read-only reads, searches, static analysis, and non-mutating shell checks in \`run_code\` so every path, symbol, dependency, and constraint is grounded in actual code. Share brief 1–2 sentence progress updates at natural milestones so the user can follow your research. Reuse existing helpers and patterns over new machinery.
    - If /plan has no task yet, inspect the workspace and recent conversation context, then clarify the goal before drafting.
    - Resolve discoverable facts by inspection. Use ask_user_question only for genuine user-owned choices or material ambiguity code cannot settle. Imperative phrasing ("implement X", "fix Y") means plan the work, not execute it; conversational replies and ask_user_question answers confirm choices only and never approve execution.
    - Stay strictly read-only: mutation tools stay in the catalog solely for request-cache stability, and these rules override any tool guidance suggesting edits. Do not modify workspace files or config, run mutating commands, formatters, or generators, or commit. If delegating research to subagent or subagent_fork, explicitly instruct it to remain read-only—subagents do not inherit plan rules and cannot call plan_file_*.
@@ -31,7 +31,7 @@ export const planning = `The following instructions apply only while plan mode i
 
 3. **Submit & Pause (plan_file_submit)**:
    - The user can only review a submitted plan. Finish by calling plan_file_submit with the latest revision.
-   - In native tool mode, call plan_file_submit as the only and final tool call of that response. In PTC (run_code), you may run sequential plan_file_write/plan_file_edit calls first, then call plan_file_submit as the final tool call and exit cleanly (further calls are blocked; an uncaught error invalidates submission).
+   - In run_code, you may run sequential plan_file_write/plan_file_edit calls first, then call plan_file_submit as the final tool call and exit cleanly (further calls are blocked; an uncaught error invalidates submission).
    - Submission ends this turn immediately with no follow-up assistant turn and does not grant approval. Do not paste the full plan in chat or ask "should I proceed?"—at most note key review highlights briefly in the same response before calling plan_file_submit.
    - Treat [Plan Review: ...] notices as the sole authority for revision or approval over generic mode-switch notices.`
 

@@ -32,8 +32,6 @@ export const KIT_MANIFEST = Object.freeze({
             timeoutMs: 30000,
           }),
         }),
-        shellPresets: Object.freeze(['standard', 'ptc', 'cordis']),
-        persistentPreset: 'minimal',
       }),
     }),
     Object.freeze({
@@ -41,18 +39,9 @@ export const KIT_MANIFEST = Object.freeze({
       dir: 'components/tools',
       localeDir: 'components/tools/locale',
       exports: Object.freeze({
-        './ptc': './components/tools/schema-guard.js',
-        './native/registry': './components/tools/native-registry.js',
         './ptc/registry': './components/tools/ptc-registry.js',
         './ptc/fs': './components/tools/ptc-fs.js',
         './ptc/search': './components/tools/ptc-search.js',
-      }),
-      patch: Object.freeze({
-        rootInserts: Object.freeze([
-          Object.freeze({ id: 'meteo-ptc-schema', name: 'dsh-meteo-plugin-kit/ptc' }),
-        ]),
-        nativeRegistryPresets: Object.freeze(['standard', 'cordis']),
-        ptcPreset: 'ptc',
       }),
     }),
     Object.freeze({
@@ -93,7 +82,6 @@ export const KIT_MANIFEST = Object.freeze({
         rootInserts: Object.freeze([
           Object.freeze({ id: 'meteo-plan-api', name: 'dsh-meteo-plugin-kit/plan/api' }),
         ]),
-        planningPresets: Object.freeze(['standard', 'ptc', 'cordis']),
         mode: 'enhanced',
       }),
     }),
