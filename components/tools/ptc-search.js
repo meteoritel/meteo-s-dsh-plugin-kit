@@ -1,6 +1,8 @@
+import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { apply as applySearch } from '@deepseek-ai/dsh-tool-fs-search'
 import { ToolArgsError } from '@deepseek-ai/dsh-tools'
 import { withLiteralGrep } from './grep.js'
+import { assertSafePath } from './input-guards.js'
 
 export { Config, inject } from '@deepseek-ai/dsh-tool-fs-search'
 export const name = 'meteo-ptc-search'
@@ -15,7 +17,7 @@ export function apply(ctx, config) {
     tools: {
       register(tool) {
         if (tool.name === 'grep') {
-          const adapted = withLiteralGrep(tool, { maxMatches: config.grepMaxMatches, ToolArgsError })
+          const adapted = withLiteralGrep(tool, { maxMatches: config.grepMaxMatches, ToolArgsError, HarnessError })
           return ctx.tools.register({
             ...adapted,
             guidance: withGuidance(
@@ -38,6 +40,11 @@ export function apply(ctx, config) {
             ),
             description: 'Find matching file paths (including hidden and ignored files) in modification-time order in paths.'
               + ` Direct inspect previews up to ${config.globMaxResults} paths (${preview} above that); filter or summarize larger lists in code.`,
+            execute(args, exec) {
+              assertSafePath(args?.path, 'path', ToolArgsError)
+              assertSafePath(args?.pattern, 'pattern', ToolArgsError)
+              return tool.execute(args, exec)
+            },
           })
         }
         return ctx.tools.register(tool)

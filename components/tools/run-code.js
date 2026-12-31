@@ -1,5 +1,12 @@
 import { withoutEscalation } from './permissions.js'
 
+export const STRING_GUIDANCE = [
+  'For grep regexes, write JS regex literals (e.g. /\\b(copy|clone)\\(/ or [/foo\\(/i, /bar\\(/]), or String.raw`...` only for ripgrep-specific syntax; keep ordinary quoted strings for plain text without regex escapes.',
+  "Write file paths with forward slashes (e.g. 'src/app.ts', 'C:/work/file.ts') or String.raw`...`.",
+  "Build multi-line file contents, patches, and reports as an array of single-line strings joined with '\\n'; wrap lines containing double quotes in single quotes (or use JSON.stringify for structured snippets) so quotes stay clean.",
+  "Keep inline bash commands short and direct; for multi-line scripts or scripts containing regexes, Windows paths, or nested quotes (such as Python snippets), use a single-quoted heredoc (e.g. python - <<'EOF' ... EOF) or write a script file first and run it.",
+].join(' ')
+
 export function runCodeGuidance(description, runtime) {
   const original = { description, sdk: '' }
   if (runtime?.programFormat !== 'scoped-repl') {
@@ -12,7 +19,7 @@ export function runCodeGuidance(description, runtime) {
     return original
   }
 
-  // Keep policy and recovery on the root; move intact provider instructions, including its Node API restrictions.
+  // Keep policy and recovery on the root; move intact provider instructions and replace string escaping rules.
   const sections = [
     'Use the raw form of a template literal only for short text',
     'The program runs in strict mode:',
@@ -32,10 +39,10 @@ export function runCodeGuidance(description, runtime) {
     from = at
   }
 
-  const [syntax, strings, state, environment, recovery] = paragraphs
+  const [syntax, _strings, state, environment, recovery] = paragraphs
   return {
     description: description.slice(0, start) + recovery + description.slice(start + text.length),
-    sdk: [syntax, text.slice(from), strings, state, environment].join('\n\n'),
+    sdk: [syntax, text.slice(from), STRING_GUIDANCE, state, environment].join('\n\n'),
   }
 }
 

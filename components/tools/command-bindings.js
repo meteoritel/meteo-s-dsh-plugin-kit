@@ -14,7 +14,10 @@ function bashBinding(tool, { preferBashOverPwsh = false } = {}) {
 
   const properties = {
     ...fields,
-    command: { ...fields.command, description: 'Non-blank Bash command. Launch can fail before the process starts.' },
+    command: {
+      ...fields.command,
+      description: "Non-blank Bash command. Keep inline commands short; use a single-quoted heredoc (<<'EOF') or a script file for multi-line or quote-heavy scripts. Launch can fail before the process starts.",
+    },
     timeoutMs: {
       ...fields.timeoutMs,
       description: `${fields.timeoutMs.description} Must be positive. Preparation can time out before launch.`,

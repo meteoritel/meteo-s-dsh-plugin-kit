@@ -137,7 +137,7 @@ async function checkRead(agent, sdk) {
   assert.ok(sdk.includes(offset.description))
   assert.ok(sdk.includes(limit.description))
   const original = read.origin
-  assert.equal(read.execute, original.execute)
+  assert.notEqual(read.execute, original.execute)
   assert.deepEqual(read.parameters.required, original.parameters.required)
   assert.deepEqual(read.parameters.properties.file_path, original.parameters.properties.file_path)
   assert.equal(offset.type, original.parameters.properties.offset.type)
@@ -164,6 +164,23 @@ async function checkRead(agent, sdk) {
   })
   assert.equal(invalid.isError, true)
   assert.match(invalid.error.message, /less than or equal to 2/)
+  const badPath = await runCode(agent, 'ptc-bad-path', {
+    description: 'Check control-character path rejection on read and write',
+    code: [
+      'const caught = []',
+      'for (const [name, args] of [["read", { file_path: "C:\\test\\window.txt" }], ["write", { file_path: "C:\\new\\file.txt", content: "x" }]]) {',
+      '  try { await tools[name](args) } catch (error) { caught.push([error.toolName, error.message]) }',
+      '}',
+      'inspect(JSON.stringify(caught))',
+    ].join('\n'),
+  })
+  assert.equal(badPath.isError, false, badPath.error?.message)
+  const pathErrors = JSON.parse(badPath.value.logs.join(''))
+  assert.equal(pathErrors.length, 2)
+  assert.equal(pathErrors[0][0], 'read')
+  assert.match(pathErrors[0][1], /control character/)
+  assert.equal(pathErrors[1][0], 'write')
+  assert.match(pathErrors[1][1], /control character/)
 }
 
 async function checkHostPolicy(agent, other, full, restricted) {
@@ -235,9 +252,14 @@ try {
   assert.doesNotMatch(restricted.sdk, /Approved sandbox escalations/)
   const instructions = ctx.get('ptcRuntime').executionInstructions.split(/(?<=\.) /)
   for (const sentence of instructions) {
+    if (sentence.startsWith('Use the raw form of a template literal') || sentence.startsWith('Write file contents as an array')) continue
     assert.ok(restricted.sdk.includes(sentence) || restricted.entry.description.includes(sentence), sentence)
   }
-  assert.equal(declarations(restricted.sdk), declarations(native.sdk))
+  assert.match(restricted.sdk, /pattern\?: RegExp \| string \| \(RegExp \| string\)\[\];/)
+  assert.equal(
+    declarations(restricted.sdk),
+    declarations(native.sdk).replace('pattern?: string | string[];', 'pattern?: RegExp | string | (RegExp | string)[];'),
+  )
   checkExamples()
   await checkVisibility()
   assert.deepEqual(await declaration(agent), restricted)
@@ -276,13 +298,13 @@ try {
   const grep = ctx.tools.getRegistration('grep')
   const sdk = ptc.renderToolsSdk([grep])
   assert.match(sdk, /literal\?: string \| string\[\]/)
-  assert.match(sdk, /pattern\?: string/)
+  assert.match(sdk, /pattern\?: string \| string\[\]/)
   assert.deepEqual(grep.origin.parameters.required, ['pattern'])
-  for (const args of [{}, { literal: 'x', pattern: 'y' }, { literal: '' }, { literal: [] }, { literal: ['x', ''] }, { pattern: '' }, { literal: 'x', include: '!foo' }]) {
+  for (const args of [{}, { literal: 'x', pattern: 'y' }, { literal: '' }, { literal: [] }, { literal: ['x', ''] }, { pattern: '' }, { pattern: [] }, { pattern: ['x', ''] }, { pattern: '\bword' }, { literal: '\bword' }, { literal: 'x', path: 'a\tb' }, { literal: 'x', include: '!foo' }]) {
     await assert.rejects(grep.execute(args, { signal: AbortSignal.timeout(2000) }), { code: 'INVALID_ARGS' })
   }
 
-  const terms = ['.copy(', 'a|b', '--help', String.raw`C:\src\x`, '^$.*+?()[]{}|', ' 中文 ', 'foo(bar)']
+  const terms = ['.copy(', 'a|b', '--help', String.raw`C:\src\x`, '^$.*+?()[]{}|', ' 中文 ', 'foo(bar)', 'src/foo']
   const lines = [...terms, 'Xcopy(', 'a', 'b', '中文', 'foobar'].join('\n')
   writeFileSync(path.join(dir, 'Search.java'), lines)
   writeFileSync(path.join(dir, 'Excluded.txt'), lines)
@@ -291,19 +313,69 @@ try {
     const path = ${JSON.stringify(dir)}
     const terms = ${JSON.stringify(terms)}
     const search = async literal => (await tools.grep({ literal, path, include: '*.java' })).matches.map(m => m.line)
+    const searchRe = async pattern => (await tools.grep({ pattern, path, include: '*.java' })).matches.map(m => m.line)
     const hits = await Promise.all(terms.map(search))
     const multi = await tools.grep({ literal: ${JSON.stringify(multiTerms)}, path, include: '*.java' })
     const regex = await tools.grep({ pattern: '^(a|b)$', path, include: '*.java' })
+    const regexLit = await searchRe(/\\bfoo\\(bar\\)/)
+    const slashRe = await searchRe(/src\\/foo/gu)
+    const scopedFlags = await searchRe([/\\.COPY\\(/i, /FOO\\(bar\\)/])
+    const retainedRe = /\\.copy\\(/i
     const files = await tools.glob({ pattern: '*.java', path })
-    inspect(JSON.stringify({ hits, multi: multi.matches.map(m => m.line), regex: regex.matches.map(m => m.line), files: files.paths }))
+    inspect(JSON.stringify({
+      hits, multi: multi.matches.map(m => m.line), regex: regex.matches.map(m => m.line),
+      regexLit, slashRe, scopedFlags, files: files.paths,
+    }))
   `
   const result = await runCode(agent, 'ptc-check', { code, description: 'Verify literal and regex searches' })
   assert.equal(result.isError, false, JSON.stringify(result.content))
-  const { hits, multi, regex, files } = JSON.parse(result.value.logs.join(''))
+  const { hits, multi, regex, regexLit, slashRe, scopedFlags, files } = JSON.parse(result.value.logs.join(''))
   assert.deepEqual(hits, terms.map(term => [term]))
   assert.deepEqual(multi, ['.copy(', 'a|b', String.raw`C:\src\x`])
   assert.deepEqual(regex, ['a', 'b'])
+  assert.deepEqual(regexLit, ['foo(bar)'])
+  assert.deepEqual(slashRe, ['src/foo'])
+  assert.deepEqual(scopedFlags, ['.copy('])
   assert.deepEqual(files.map(file => path.basename(file)), ['Search.java'])
+
+  const retainedFollowup = await runCode(agent, 'ptc-retained-re', {
+    description: 'Verify retained RegExp variable and guard diagnostics across calls',
+    code: [
+      `const retained = await tools.grep({ pattern: retainedRe, path: ${JSON.stringify(dir)}, include: '*.java' })`,
+      'const errors = []',
+      'for (const run of [',
+      `  () => tools.grep({ pattern: /foo/s, path: ${JSON.stringify(dir)} }),`,
+      `  () => tools.grep({ pattern: new RegExp(''), path: ${JSON.stringify(dir)} }),`,
+      `  () => tools.grep({ literal: /foo/, path: ${JSON.stringify(dir)} }),`,
+      `  () => tools.grep({ pattern: '\\bfoo', path: ${JSON.stringify(dir)} }),`,
+      `  () => tools.grep({ pattern: 'reset_table(', path: ${JSON.stringify(dir)} }),`,
+      `  () => tools.glob({ pattern: '*.java', path: 'C:\\new\\dir' }),`,
+      ']) {',
+      '  try { await run() } catch (e) { errors.push([e.name, e.toolName, e.message]) }',
+      '}',
+      'inspect(JSON.stringify({ retained: retained.matches.map(m => m.line), errors }))',
+    ].join('\n'),
+  })
+  assert.equal(retainedFollowup.isError, false, retainedFollowup.error?.message)
+  const followup = JSON.parse(retainedFollowup.value.logs.join(''))
+  assert.deepEqual(followup.retained, ['.copy('])
+  assert.equal(followup.errors.length, 6)
+  assert.equal(followup.errors[0][0], 'ToolCallError')
+  assert.equal(followup.errors[0][1], 'grep')
+  assert.match(followup.errors[0][2], /dotAll|line-by-line/)
+  assert.match(followup.errors[1][2], /non-empty/)
+  assert.match(followup.errors[2][2], /literal accepts exact text/)
+  assert.match(followup.errors[3][2], /backspace/)
+  assert.match(followup.errors[4][2], /JS regex literal/)
+  assert.equal(followup.errors[5][1], 'glob')
+  assert.match(followup.errors[5][2], /control character/)
+
+  const syntaxErr = await runCode(agent, 'ptc-syntax-clean', {
+    description: 'Verify syntax errors do not leak internal prelude',
+    code: 'const broken = [1, 2;',
+  })
+  assert.equal(syntaxErr.isError, true)
+  assert.doesNotMatch(syntaxErr.error.message, /wrappedGrep|rawGrep/)
   await checkHostPolicy(agent, other, full, restricted)
   await registration.dispose()
   assert.equal(ctx.tools.getRegistration('grep'), undefined)

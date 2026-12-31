@@ -199,18 +199,25 @@ For writes and patches, build `content` or `input` from an array of lines with `
 
 A failed tool call throws `ToolCallError`. A nonzero Bash exit can still return a `foreground` result. Check `sandbox`, timeout and interruption flags before `exitCode`, `stdout` and `stderr`. Track `background` and `promoted` results by `jobId`. `job_output` consumes output; `job_list` reads status only. A `stopping` job is still pending and a `completed` job may have exited nonzero.
 
-### Literal text search with grep
+### Literal and regex search with grep
 
-In `run_code` under the `ptc` preset, use `literal` for code fragments and `pattern` for regular expressions. Supply exactly one of them. `path` and `include` work as before.
+In `run_code` under the `ptc` preset, use `literal` (string or list of strings) for fixed code fragments, error text, or dynamic strings, and `pattern` (JS regex literal `/.../`, regex array, or string/string array) for regular expressions. Supply exactly one of them. `path` and `include` work as before.
 
 ```js
-await tools.grep({ literal: '.copy(', path: 'src', include: '*.java' })
-await tools.grep({ pattern: String.raw`\.(copy|clone)\(`, path: 'src', include: '*.java' })
+await tools.grep({ literal: ['.copy(', 'reset_table('], path: 'src', include: '*.java' })
+await tools.grep({ pattern: [/\b(copy|clone)\(/i, /\breset_table\(/], path: 'src', include: '*.java' })
 ```
 
-`literal` takes a non-empty string without line breaks or NUL and preserves surrounding spaces. Characters such as `.`, `(`, and `|` match themselves: `literal: 'a|b'` searches for the entire text `a|b`. For alternatives, use a regex or separate calls. JavaScript still evaluates the string first, so use a raw template such as `` String.raw`C:\src` `` for backslashes.
+`literal` takes a non-empty single-line string or list of them without NUL or backspace/form-feed/vertical-tab characters and preserves surrounding spaces; metacharacters such as `.`, `(`, and `|` match verbatim. Inside `run_code`, `pattern` accepts JS `RegExp` literals and `RegExp` arrays (including variables, helper wrappers, and retained bindings across calls): `/i` compiles per entry to scoped `(?i:...)`, `/g`, `/m`, and `/u` are ignored as harmless, and unsupported `/s` (line-by-line search), `/y`, `/v`, `/d`, or empty regexes reject with `ToolCallError`.
 
-`dsh-meteo-plugin-kit/ptc/search` escapes `literal` for ripgrep and forwards `pattern` unchanged. The program receives all collected hits in `grep` results (`matches`) and paths in `glob` results (`paths`). Direct `inspect` displays a bounded preview. The `incomplete` field flags gaps in search coverage.
+`dsh-meteo-plugin-kit/ptc/search` escapes `literal` for ripgrep, wraps multi-entry `pattern` lists in isolated non-capturing groups, rejects raw control bytes (`\x08`, NUL, `\v`, `\f`) in `pattern`, and adds escape hints to matching `SEARCH_INVALID_PATTERN` diagnostics. The program receives all collected hits in `grep` results (`matches`) and paths in `glob` results (`paths`). Direct `inspect` displays a bounded preview. The `incomplete` field flags gaps in search coverage.
+
+### Runtime control-character input guards
+
+To stop silent mis-escaping and opaque spawn failures caused by ordinary JS string escapes, the `ptc` preset validates high-risk control characters before dispatch and rejects them with `INVALID_ARGS`:
+
+- `file_path` on `read`, `write`, `edit`, and `read_image`, `path` and `pattern` on `glob`, `path` and `include` on `grep`, and `workdir` on `bash` / `pwsh` reject ASCII control characters (`U+0000`–`U+001F`) and direct callers to forward slashes (`/`) or `String.raw`.
+- `command` on `bash` / `pwsh` rejects NUL (`U+0000`) and backspace (`U+0008`) before sandbox setup or process launch, and directs multi-line or quote-heavy scripts to single-quoted heredocs (`<<'EOF'`) or script files.
 
 ### Tool schema compatibility
 

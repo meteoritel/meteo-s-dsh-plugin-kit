@@ -199,18 +199,25 @@ inspect(...results)
 
 工具调用失败会抛出 `ToolCallError`。Bash 前台命令非零退出仍可正常返回：先检查 `sandbox`、超时和中断信息，再看 `exitCode`、`stdout` 和 `stderr`。`background` 和 `promoted` 返回 `jobId`，用同一 ID 跟进。`job_output` 会消费输出，`job_list` 只读取状态。`stopping` 表示仍在停止中，`completed` 也可能对应非零退出码。
 
-### grep 字面量搜索
+### grep 字面量与正则搜索
 
-在 `ptc` 预设的 `run_code` 中，查找代码片段时用 `literal`，需要正则表达式时用 `pattern`。两者必须且只能传一个。`path` 和 `include` 的用法不变。
+在 `ptc` 预设的 `run_code` 中，查找固定代码片段、错误文本或动态字符串时使用 `literal`（支持单串或数组），需要正则语义时使用 `pattern`（支持 JS 正则字面量 `/.../`、正则数组以及字符串/字符串数组）。两者必须且只能传一个。`path` 和 `include` 的用法不变。
 
 ```js
-await tools.grep({ literal: '.copy(', path: 'src', include: '*.java' })
-await tools.grep({ pattern: String.raw`\.(copy|clone)\(`, path: 'src', include: '*.java' })
+await tools.grep({ literal: ['.copy(', 'reset_table('], path: 'src', include: '*.java' })
+await tools.grep({ pattern: [/\b(copy|clone)\(/i, /\breset_table\(/], path: 'src', include: '*.java' })
 ```
 
-`literal` 接受不含换行符或 NUL 的非空字符串，保留首尾空格。`.`、`(`、`|` 等字符只匹配自身，`literal: 'a|b'` 搜的是整段 `a|b`。要匹配多个候选词，用正则或分别调用 `grep`。JavaScript 仍会先求值字符串，搜索反斜杠时可用 `` String.raw`C:\src` ``。
+`literal` 接受不含换行符、NUL 或退格/换页/垂直制表符的非空字符串或数组，保留首尾空格；`.`、`(`、`|` 等字符只匹配自身。`pattern` 在 `run_code` 内直接接受 JS `RegExp` 字面量与 `RegExp` 数组（包括变量、辅助函数封装与跨调用保留的正则对象）：`/i` 按分支映射为作用域隔离的 `(?i:...)`，`/g`、`/m`、`/u` 无害忽略，不支持的 `/s`（逐行搜索无跨行匹配）、`/y`、`/v`、`/d` 与空正则直接返回 `ToolCallError`。
 
-`dsh-meteo-plugin-kit/ptc/search` 将 `literal` 转义为 ripgrep 正则，原样转发 `pattern`。`grep.matches` 和 `glob.paths` 包含程序收到的全部已收集结果。直接 `inspect` 原结果显示限量预览，`incomplete` 则表示有部分内容未能搜索。
+`dsh-meteo-plugin-kit/ptc/search` 将 `literal` 转义为 ripgrep 正则，将多项 `pattern` 按非捕获分组组合，并在入口拦截 `pattern` 中的裸控制字符（`\x08` 退格、NUL、`\v`、`\f`）以及 `SEARCH_INVALID_PATTERN` 中疑似 JS 丢失反斜杠的错误。`grep.matches` 和 `glob.paths` 包含程序收到的全部已收集结果。直接 `inspect` 原结果显示限量预览，`incomplete` 则表示有部分内容未能搜索。
+
+### 运行时输入控制字符守卫
+
+为拦截普通 JS 字符串误转义反斜杠导致的静默失败或底层启动错误，`ptc` 预设在工具边界对高危控制字符执行前置校验并返回 `INVALID_ARGS`：
+
+- `read`、`write`、`edit`、`read_image` 的 `file_path`，`glob` 的 `path` 与 `pattern`，`grep` 的 `path` 与 `include`，以及 `bash` / `pwsh` 的 `workdir` 拒绝 ASCII 控制字符（`U+0000`–`U+001F`），并引导使用正斜杠 `/` 或 `String.raw`。
+- `bash` / `pwsh` 的 `command` 拒绝 NUL（`U+0000`）与退格（`U+0008`），在沙箱准备与子进程启动前直接给出转义诊断，同时引导复杂多行脚本使用单引号 heredoc（`<<'EOF'`）或写入脚本文件执行。
 
 ### 工具 schema 兼容
 

@@ -260,7 +260,7 @@ async function checkSdkPrograms(check) {
     const { sdk } = await declare()
     const header = sdk.slice(0, sdk.indexOf('Program-only SDK bindings:'))
     const examples = [...header.matchAll(/```js\n([\s\S]*?)\n```/g)].map(match => match[1])
-    const [batch, locateRead, write, patch] = examples
+    const [batch, locateRead, regexGrep, write, patch] = examples
     const run = async code => {
       const result = await program(code)
       assert.equal(result.isError, false, result.error?.message)
@@ -273,6 +273,8 @@ async function checkSdkPrograms(check) {
     const single = await run(locateRead)
     assert.match(single, /<path>[^\n]*README\.md<\/path>/)
     assert.match(single, /1: intro\n2: second\n3: third[\s\S]*Use offset=4/)
+    const regexRendered = await run(regexGrep)
+    assert.match(regexRendered, /README\.md[\s\S]*Line 1: intro/)
     await run(write)
     await run(patch)
     assert.equal(readFileSync('notes.md', 'utf8'), '# Notes\n\nReady.\n')
@@ -282,7 +284,7 @@ async function checkSdkPrograms(check) {
     const output = await run(shell)
     assert.ok(output.includes(path.basename(process.cwd())), output)
   })
-  assert.deepEqual(trace.operations.map(op => op.name), ['read', 'read', 'grep', 'read', 'write', 'apply_patch', 'bash'])
+  assert.deepEqual(trace.operations.map(op => op.name), ['read', 'read', 'grep', 'read', 'grep', 'write', 'apply_patch', 'bash'])
   assert.equal(trace.operations.at(-1).outcome, 'ok')
 }
 
@@ -314,6 +316,21 @@ async function diagnostics(check) {
     [undefined, 0, 'INVALID_ARGS'], [undefined, 1.5, 'INVALID_ARGS'],
   ])
   await checkSdkPrograms(check)
+
+  const shellGuards = await check('shell-guards', async ({ rejected }) => {
+    await rejected('bash', { command: 'echo "\x00"', description: 'Reject NUL in bash command' })
+    await rejected('bash', { command: 'echo "\b"', description: 'Reject backspace in bash command' })
+    await rejected('bash', { command: 'pwd', workdir: 'C:\test\\dir', description: 'Reject control char in bash workdir' })
+    await rejected('pwsh', { command: 'Write-Output "\x00"', description: 'Reject NUL in pwsh command' })
+    await rejected('pwsh', { command: 'Get-Location', workdir: 'C:\new\\dir', description: 'Reject control char in pwsh workdir' })
+  })
+  assert.deepEqual(shellGuards.operations.map(op => [op.name, op.outcome, op.code]), [
+    ['bash', 'tool-arguments', 'INVALID_ARGS'],
+    ['bash', 'tool-arguments', 'INVALID_ARGS'],
+    ['bash', 'tool-arguments', 'INVALID_ARGS'],
+    ['pwsh', 'tool-arguments', 'INVALID_ARGS'],
+    ['pwsh', 'tool-arguments', 'INVALID_ARGS'],
+  ])
 
   for (const [stage, args] of [['outer-json', '{'], ['outer-arguments', '{}']]) {
     const trace = await check(stage, ({ execute }) => execute([{ name: 'run_code', arguments: args }]))

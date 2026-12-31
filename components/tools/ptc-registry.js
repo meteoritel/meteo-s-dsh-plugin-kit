@@ -1,6 +1,9 @@
+import { symbols } from '@deepseek-ai/cordis'
 import { PtcToolRegistry } from '@deepseek-ai/dsh-tool-registry-ptc'
-import { JsonSchemaError, assertSupportedJsonSchema } from '@deepseek-ai/dsh-tools'
+import { JsonSchemaError, ToolArgsError, assertSupportedJsonSchema } from '@deepseek-ai/dsh-tools'
 import { projectCommandBinding } from './command-bindings.js'
+import { assertSafeCommand, assertSafePath } from './input-guards.js'
+import { withGrepRegexRuntime } from './ptc-program.js'
 import { normalizeJsonSchema } from './schema.js'
 import { runCodeGuidance, withSessionPermissions } from './run-code.js'
 
@@ -11,6 +14,9 @@ const JSON_RULE = 'Tool arguments must be lossless JSON.'
 const READ_EXAMPLE = "- Inspecting a tool result directly shows the text that tool call returns; for example, `inspect(await tools.read({ file_path: 'README.md' }))` prints its line-numbered content."
 const SDK_DECLARATIONS = '\n\nProgram-only SDK bindings:\n\n```ts\n'
 const BASH_CALL = /inspect\((await tools\.bash\(\{ (?:description: 'Show current directory', )?command: 'pwd' \}\))\)/
+const GREP_SECTION_HEADING = 'Available `run_code` tool `grep`:'
+const NEXT_TOOL_HEADING = '\n\nAvailable `run_code` tool `'
+const SHELL_TOOLS = new Set(['bash', 'pwsh'])
 
 function acceptsValue(node, value) {
   if (!node) return false
@@ -83,6 +89,15 @@ function fileExamples(tools) {
     }
   }
 
+  const canScopedRegexGrep = acceptsExample(grep, { pattern: ['intro', 'missing'], include: '*.md' })
+  const canRegexGrep = canScopedRegexGrep || acceptsExample(grep, { pattern: ['intro', 'missing'] })
+  if (canRegexGrep) {
+    const regexCall = canScopedRegexGrep
+      ? "const regexHits = await tools.grep({ pattern: [/\\bintro\\b/i, /\\bmissing\\b/], include: '*.md' })"
+      : 'const regexHits = await tools.grep({ pattern: [/\\bintro\\b/i, /\\bmissing\\b/] })'
+    examples.push(`${regexCall}\ninspect(regexHits)`)
+  }
+
   const content = ['# Notes', '', 'Ready.', '']
   if (acceptsExample(tools.get('write')?.parameters, { file_path: 'notes.md', content: content.join('\n') })) {
     examples.push([
@@ -100,6 +115,20 @@ function fileExamples(tools) {
     ].join('\n'))
   }
   return examples.map(code => `\n\n\`\`\`js\n${code}\n\`\`\``).join('')
+}
+
+function projectGrepSdkDeclaration(declarations, tools) {
+  if (!acceptsExample(tools.get('grep')?.parameters, { pattern: ['intro', 'missing'] })) {
+    return declarations
+  }
+  const start = declarations.indexOf(GREP_SECTION_HEADING)
+  if (start < 0) return declarations
+  const next = declarations.indexOf(NEXT_TOOL_HEADING, start + GREP_SECTION_HEADING.length)
+  const sectionEnd = next < 0 ? declarations.length : next
+  const section = declarations.slice(start, sectionEnd)
+  const updated = section.replace('pattern?: string | string[];', 'pattern?: RegExp | string | (RegExp | string)[];')
+  if (updated === section) return declarations
+  return declarations.slice(0, start) + updated + declarations.slice(sectionEnd)
 }
 
 export function projectSdkInstructions(sdk, bindings, program) {
@@ -126,7 +155,7 @@ export function projectSdkInstructions(sdk, bindings, program) {
     + ' filter or summarize in code when a search or listing returns many entries.'
     + ' Batch directly relevant independent reads with `Promise.all` (or `Promise.allSettled` when partial outcomes matter).'
   const preamble = [instructions, program].filter(Boolean).join('\n\n')
-  return preamble + fileExamples(tools) + sdk.slice(end)
+  return preamble + fileExamples(tools) + projectGrepSdkDeclaration(sdk.slice(end), tools)
 }
 
 export function projectBinding(tool, options) {
@@ -147,13 +176,30 @@ class PtcRegistry extends PtcToolRegistry {
 
   constructor(ctx, config) {
     const scoped = ctx.extend({ tools: withSessionPermissions(ctx) })
+    const runtime = ctx.get('ptcRuntime')
     super(scoped, {
       name: 'run_code', config, host: 'bound',
+      ...(runtime ? { runtime: withGrepRegexRuntime(runtime, { originalSymbol: symbols.original }) } : {}),
       description: 'Run one focused TypeScript stage against the SDK bindings and inspect the results needed for the current goal. '
         + 'Reuse established context, issue the narrowest calls required, and proceed once you have sufficient evidence. '
         + 'When an error, partial outcome, or cancellation occurs, check the affected state and adjust only the failing step.',
     })
     this.#context = ctx
+  }
+
+  mountRoot() {
+    const context = this.#context
+    const registry = this
+    return context.effect(function* () {
+      yield PtcToolRegistry.prototype.mountRoot.call(registry)
+      yield context.on('tools/pre-execute', (exec, next) => {
+        if (SHELL_TOOLS.has(exec.name)) {
+          assertSafeCommand(exec.arguments?.command, ToolArgsError)
+          assertSafePath(exec.arguments?.workdir, 'workdir', ToolArgsError)
+        }
+        return next()
+      })
+    }, 'meteo-ptc-registry.root')
   }
 
   // Only project schemas for the SDK and program dispatch. The Host owns the shared definitions.
