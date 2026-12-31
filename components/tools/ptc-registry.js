@@ -38,38 +38,51 @@ function fileExamples(tools) {
   const examples = []
   const grep = tools.get('grep')?.parameters
   const read = tools.get('read')?.parameters
-  const canMultiGrep = acceptsExample(grep, { literal: ['intro', 'missing'] })
-  const canReadWindow = acceptsExample(read, { file_path: 'README.md', offset: 1, limit: 3 })
 
-  if (canMultiGrep && canReadWindow) {
+  if (['package.json', 'README.md'].every(file_path => acceptsExample(read, { file_path }))) {
     examples.push([
-      "const found = await tools.grep({ literal: ['intro', 'missing'] })",
-      'if (found.matches.length === 1) {',
-      '  const hit = found.matches[0]',
-      '  const excerpt = await tools.read({ file_path: hit.path, offset: Math.max(1, hit.lineNumber - 1), limit: 3 })',
-      '  inspect(excerpt)',
-      '} else {',
-      '  inspect({ count: found.matches.length, files: [...new Set(found.matches.map(m => m.path))].slice(0, 10) })',
-      '}',
-    ].join('\n'))
-  } else if (canMultiGrep) {
-    examples.push([
-      "const found = await tools.grep({ literal: ['intro', 'missing'] })",
-      'inspect({ count: found.matches.length, files: [...new Set(found.matches.map(m => m.path))].slice(0, 10) })',
+      'const results = await Promise.all([',
+      "  tools.read({ file_path: 'package.json' }),",
+      "  tools.read({ file_path: 'README.md' }),",
+      '])',
+      'inspect(...results)',
     ].join('\n'))
   } else if (acceptsExample(read, { file_path: 'README.md' })) {
     examples.push("const file = await tools.read({ file_path: 'README.md' })\ninspect(file)")
   }
 
-  if (['package.json', 'README.md'].every(file_path => acceptsExample(read, { file_path, limit: 1 }))) {
-    examples.push([
-      'const results = await Promise.all([',
-      "  tools.read({ file_path: 'package.json', limit: 1 }),",
-      "  tools.read({ file_path: 'README.md', limit: 1 }),",
-      '])',
-      'inspect(...results)',
-    ].join('\n'))
+  const canScopedGrep = acceptsExample(grep, { literal: ['intro', 'missing'], include: '*.md' })
+  const canMultiGrep = canScopedGrep || acceptsExample(grep, { literal: ['intro', 'missing'] })
+  const canReadOffset = acceptsExample(read, { file_path: 'README.md', offset: 1 })
+  if (canMultiGrep) {
+    const grepCall = canScopedGrep
+      ? "const found = await tools.grep({ literal: ['intro', 'missing'], include: '*.md' })"
+      : "const found = await tools.grep({ literal: ['intro', 'missing'] })"
+    if (canReadOffset) {
+      examples.push([
+        grepCall,
+        'if (found.matches.length === 1) {',
+        '  const hit = found.matches[0]',
+        '  const excerpt = await tools.read({ file_path: hit.path, offset: Math.max(1, hit.lineNumber - 1) })',
+        '  inspect(excerpt)',
+        '} else if (found.matches.length <= 10) {',
+        '  inspect(found)',
+        '} else {',
+        '  inspect({ count: found.matches.length, files: [...new Set(found.matches.map(m => m.path))].slice(0, 10) })',
+        '}',
+      ].join('\n'))
+    } else {
+      examples.push([
+        grepCall,
+        'if (found.matches.length <= 10) {',
+        '  inspect(found)',
+        '} else {',
+        '  inspect({ count: found.matches.length, files: [...new Set(found.matches.map(m => m.path))].slice(0, 10) })',
+        '}',
+      ].join('\n'))
+    }
   }
+
   const content = ['# Notes', '', 'Ready.', '']
   if (acceptsExample(tools.get('write')?.parameters, { file_path: 'notes.md', content: content.join('\n') })) {
     examples.push([
@@ -108,11 +121,10 @@ export function projectSdkInstructions(sdk, bindings, program) {
   }
 
   instructions = instructions.replace(JSON_RULE, JSON_RULE
-    + ' Arguments are snapshotted before dispatch. Omit optional properties you do not set;'
-    + ' explicit `undefined` rejects the call before the tool starts.')
-  instructions += '- Pass small unmodified results (such as a read window) individually to `inspect` to keep their rendered text;'
-    + ' for large search or listing results, filter, group, or summarize in code before calling `inspect`.'
-    + ' Use `Promise.allSettled` when every independent outcome matters, even on rejection.'
+    + ' Arguments are snapshotted before dispatch; pass only optional properties with concrete values and omit unset fields.')
+  instructions += '- Pass focused results (such as a read window or small match set) directly to `inspect` to keep their full rendered text;'
+    + ' filter or summarize in code when a search or listing returns many entries.'
+    + ' Batch directly relevant independent reads with `Promise.all` (or `Promise.allSettled` when partial outcomes matter).'
   const preamble = [instructions, program].filter(Boolean).join('\n\n')
   return preamble + fileExamples(tools) + sdk.slice(end)
 }
@@ -137,10 +149,9 @@ class PtcRegistry extends PtcToolRegistry {
     const scoped = ctx.extend({ tools: withSessionPermissions(ctx) })
     super(scoped, {
       name: 'run_code', config, host: 'bound',
-      description: 'Run one stage: validate input, parse, execute calls, collect results. Check each result against the goal. '
-        + 'Program completion does not imply every call succeeded. A root error alone does not identify what ran. '
-        + 'If the failure stage, tool start or effects are unclear, verify the affected state first. '
-        + 'Stop denied or cancelled actions. Correct only the failing input or step; never blindly replay the program.',
+      description: 'Run one focused TypeScript stage against the SDK bindings and inspect the results needed for the current goal. '
+        + 'Reuse established context, issue the narrowest calls required, and proceed once you have sufficient evidence. '
+        + 'When an error, partial outcome, or cancellation occurs, check the affected state and adjust only the failing step.',
     })
     this.#context = ctx
   }

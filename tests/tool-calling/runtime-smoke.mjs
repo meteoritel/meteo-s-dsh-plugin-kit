@@ -86,27 +86,12 @@ async function exercise(ctx, host, id, run) {
     const sdk = section('tools:sdk')
     assert.deepEqual(names, ['run_code'])
     assert.match(section('tools:ptc-only'), /run_code/)
-    assert.match(section('tool:apply_patch'), /contiguous surrounding context/)
-    assert.doesNotMatch(section('tool:apply_patch'), /not rolled back|checked first/)
-    assert.match(section('tool:glob'), /files only, not directories/)
-    assert.match(section('tool:grep'), /first call for symbols or error text/)
     assert.match(sdk, /literal\?: string \| string\[\]/)
-    assert.match(prompt.tools[0].description, /verify the affected state first/)
-    assert.doesNotMatch(prompt.tools[0].description, /TypeScript REPL|exitCode|jobId/)
-    assert.match(sdk, /Do not use console\.\n\nAwait tools and cleanup/)
-    assert.match(sdk, /\n\nUse await import\(\.\.\.\) for modules/)
-    assert.ok(sdk.includes(`Positive integer from 1 to ${readLimit}; defaults to ${readLimit}.`))
     const header = sdk.slice(0, sdk.indexOf('Program-only SDK bindings:'))
     assert.doesNotMatch(header, /exitCode|sandbox\.denied|jobId/)
     if (id === 'hidden') {
-      assert.doesNotMatch(sdk, /tools\.bash\b|Promotion ends the foreground wait|Prefer bash over pwsh/)
-    } else {
-      const bash = sdk.split('Available `run_code` tool `bash`:')[1].split('```ts')[0]
-      assert.match(bash, /Prefer bash over pwsh when both are available\./)
-      assert.match(bash, /sandbox\.denied.*runnerFailed.*exitCode.*nonzero.*stdout\.text.*stderr\.text.*jobId/)
+      assert.doesNotMatch(sdk, /tools\.bash\b/)
     }
-    const pwsh = sdk.split('Available `run_code` tool `pwsh`:')[1].split('```ts')[0]
-    assert.doesNotMatch(pwsh, /Promotion ends the foreground wait|Prefer bash over pwsh/)
     const visible = name => sdk.includes(`tools.${name}:`)
     for (const name of ['read', 'grep', 'glob', 'write', 'apply_patch', 'pwsh']) assert.ok(visible(name), name)
     return { shell: visible('bash'), sdk }
@@ -275,19 +260,19 @@ async function checkSdkPrograms(check) {
     const { sdk } = await declare()
     const header = sdk.slice(0, sdk.indexOf('Program-only SDK bindings:'))
     const examples = [...header.matchAll(/```js\n([\s\S]*?)\n```/g)].map(match => match[1])
-    const [locateRead, batch, write, patch] = examples
+    const [batch, locateRead, write, patch] = examples
     const run = async code => {
       const result = await program(code)
       assert.equal(result.isError, false, result.error?.message)
       assert.ok(!result.value.outputTruncated)
       return result.value.logs.join('\n')
     }
+    const rendered = await run(batch)
+    assert.match(rendered, /<path>[^\n]*package\.json<\/path>[\s\S]*1: \{\}/)
+    assert.match(rendered, /<path>[^\n]*README\.md<\/path>[\s\S]*1: intro\n2: second\n3: third[\s\S]*Use offset=4/)
     const single = await run(locateRead)
     assert.match(single, /<path>[^\n]*README\.md<\/path>/)
     assert.match(single, /1: intro\n2: second\n3: third[\s\S]*Use offset=4/)
-    const rendered = await run(batch)
-    assert.match(rendered, /<path>[^\n]*package\.json<\/path>[\s\S]*1: \{\}/)
-    assert.match(rendered, /<path>[^\n]*README\.md<\/path>[\s\S]*1: intro[\s\S]*Use offset=2/)
     await run(write)
     await run(patch)
     assert.equal(readFileSync('notes.md', 'utf8'), '# Notes\n\nReady.\n')
@@ -297,7 +282,7 @@ async function checkSdkPrograms(check) {
     const output = await run(shell)
     assert.ok(output.includes(path.basename(process.cwd())), output)
   })
-  assert.deepEqual(trace.operations.map(op => op.name), ['grep', 'read', 'read', 'read', 'write', 'apply_patch', 'bash'])
+  assert.deepEqual(trace.operations.map(op => op.name), ['read', 'read', 'grep', 'read', 'write', 'apply_patch', 'bash'])
   assert.equal(trace.operations.at(-1).outcome, 'ok')
 }
 

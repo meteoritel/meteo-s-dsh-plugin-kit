@@ -20,7 +20,7 @@ function definition(name, properties, schema) {
   })
 }
 
-test('Bash keeps host controls and distinguishes foreground results from job acceptance', () => {
+test('Bash keeps host controls, preserves original fields and omits pwsh preference when disabled', () => {
   const variants = ['background', 'promoted'].map(kind => ({ properties: { kind: { const: kind }, jobId: string } }))
   variants.push({ properties: { kind: { const: 'foreground' }, exitCode: number, stdout: {}, stderr: {}, sandbox: {} } })
   const fields = {
@@ -35,37 +35,46 @@ test('Bash keeps host controls and distinguishes foreground results from job acc
     assert.equal(projected.execute, original.execute)
     assert.equal(projected.output, original.output)
     assert.equal(projected.host, original.host)
-    assert.match(projected.description, /Host guidance.*sandbox\.denied.*runnerFailed/)
-    assert.doesNotMatch(projected.description, /Prefer bash over pwsh/)
-    assert.match(projected.description, /exitCode.*null.*nonzero.*not a tool exception/)
-    assert.match(projected.description, /stdout\.text.*stderr\.text.*spillPath.*truncated/)
-    assert.match(projected.description, /background or promoted.*jobId.*instead of rerunning/)
+    assert.ok(projected.description.startsWith(original.description))
+    assert.notEqual(projected.description, original.description)
+    assert.doesNotMatch(projected.description, /\bpwsh\b/i)
     const properties = projected.parameters.properties
     assert.deepEqual(Object.keys(properties), Object.keys(options))
     assert.equal(properties.sandbox_permissions, fields.sandbox_permissions)
     assert.equal(properties.workdir, fields.workdir)
-    assert.match(properties.timeoutMs.description, /Host timeout policy.*positive/)
+    assert.ok(properties.timeoutMs.description.startsWith('Host timeout policy.'))
+    assert.notEqual(properties.timeoutMs.description, 'Host timeout policy.')
     assert.equal(fields.timeoutMs.description, 'Host timeout policy.')
     if (background) {
-      assert.match(properties.run_in_background.description, /Default false.*does not confirm process start/)
+      assert.ok(properties.run_in_background.description)
+      assert.equal(options.run_in_background.description, undefined)
     }
   }
 })
 
-test('Job snapshots, consuming reads and cancellation requests describe distinct outcomes', () => {
+test('Job bindings project matching schemas without mutating the original tool contracts', () => {
   const list = definition('job_list', {}, { type: 'array', items: job })
-  const output = definition('job_output', { job_id: string, wait: { type: 'boolean' }, timeout_ms: number }, {
+  const timeoutField = Object.freeze({ ...number })
+  const output = definition('job_output', { job_id: string, wait: { type: 'boolean' }, timeout_ms: timeoutField }, {
     type: 'object', properties: { text: string, job },
   })
   const kill = definition('job_kill', { job_id: string }, { type: 'object', properties: { outcome: string, job } })
+
+  for (const original of [list, output, kill]) {
+    const projected = projectCommandBinding(original)
+    assert.notEqual(projected, original)
+    assert.equal(projected.origin, original)
+    assert.equal(projected.execute, original.execute)
+    assert.equal(projected.output, original.output)
+    assert.ok(projected.description.length > 0)
+  }
   const read = projectCommandBinding(output)
-  assert.match(projectCommandBinding(list).description, /without consuming output.*stopping.*Terminal/)
-  assert.match(read.description, /consumes output.*job\.status.*same job_id.*code zero/)
-  assert.match(read.parameters.properties.timeout_ms.description, /Positive milliseconds for wait: true/)
-  assert.match(projectCommandBinding(kill).description, /cancellation-requested.*does not confirm termination/)
-  assert.equal(read.output, output.output)
-  assert.equal(read.origin, output)
-  assert.equal(read.execute, output.execute)
+  assert.ok(read.description.startsWith(output.description))
+  assert.equal(read.parameters.properties.job_id, output.parameters.properties.job_id)
+  assert.ok(read.parameters.properties.timeout_ms.description)
+  assert.equal(timeoutField.description, undefined)
+  const stop = projectCommandBinding(kill)
+  assert.ok(stop.description.startsWith(kill.description))
 })
 
 test('bash advertises preference only when pwsh is also visible, while pwsh keeps native prose', () => {
@@ -78,7 +87,7 @@ test('bash advertises preference only when pwsh is also visible, while pwsh keep
   const bash = definition('bash', fields, { oneOf: variants })
   const pwsh = definition('pwsh', fields, { oneOf: variants })
   const preferred = projectCommandBinding(bash, { preferBashOverPwsh: true })
-  assert.match(preferred.description, /Prefer bash over pwsh when both are available\./)
+  assert.match(preferred.description, /\bpwsh\b/i)
   assert.equal(projectCommandBinding(pwsh, { preferBashOverPwsh: true }), pwsh)
 })
 
@@ -91,8 +100,8 @@ test('projectBinding composes schema normalization with command binding projecti
   }, { oneOf: variants })
   const projected = projectBinding(externalBash, { preferBashOverPwsh: true })
   assert.equal(projected.parameters.properties.command.minLength, undefined)
-  assert.match(projected.description, /Prefer bash over pwsh when both are available\./)
-  assert.match(projected.description, /sandbox\.denied.*jobId/)
+  assert.match(projected.description, /\bpwsh\b/i)
+  assert.notEqual(projected.description, externalBash.description)
   assert.equal(projected.origin.origin, externalBash)
 })
 

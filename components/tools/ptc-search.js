@@ -20,8 +20,8 @@ export function apply(ctx, config) {
             ...adapted,
             guidance: withGuidance(
               tool,
-              'Use grep — not shell grep or rg — to search file contents; it can be the first call for symbols or error text, scoped with path and include when known.'
-                + ' Read a local line window for context; no match or a text mention proves nothing about file existence.',
+              'Use grep to search file contents, symbols, or error text directly, scoping path and include whenever the target area is known.'
+                + ' Follow a match with read when surrounding context is needed to answer or edit.',
             ),
           })
         }
@@ -33,12 +33,11 @@ export function apply(ctx, config) {
             origin: tool,
             guidance: withGuidance(
               tool,
-              'Use glob — not shell find — to locate files by name or path pattern (files only, not directories).'
-                + ' Use a permitted read-only shell only when directory layout or file metadata affects your next choice.',
+              'Use glob to locate files by name or path pattern, scoped to path when the target directory is known.'
+                + ' Use a read-only shell listing when the task explicitly calls for directory entries or file metadata.',
             ),
-            description: 'Find files, not directories, including hidden and ignored files. paths contains all collected paths in modification-time order; incomplete flags gaps in search coverage.'
-              + ` Direct inspection previews up to ${config.globMaxResults} paths (above that it ${preview}, with no spill file in run_code); filter or summarize paths in code when larger.`
-              + ' Invalid globs reject; narrow the search on raw output overflow.',
+            description: 'Find matching file paths (including hidden and ignored files) in modification-time order in paths.'
+              + ` Direct inspect previews up to ${config.globMaxResults} paths (${preview} above that); filter or summarize larger lists in code.`,
           })
         }
         return ctx.tools.register(tool)

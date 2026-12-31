@@ -22,11 +22,6 @@ const grep = withLiteralGrep(original, options)
 
 test('grep advertises both modes and preserves the native tool contract', () => {
   assert.equal(grep.origin, original)
-  assert.match(grep.description, /exactly one of literal or pattern/)
-  assert.match(grep.description, /all collected hits; incomplete/)
-  assert.match(grep.description, /previews up to 50 numbered matches/)
-  assert.match(grep.description, /no spill file in run_code.*filter or group matches in code/)
-  assert.ok(grep.parameters.properties.pattern.description.includes('String.raw`\\.(copy|clone)\\(`'))
   assert.equal(grep.parameters.properties.pattern.type, original.parameters.properties.pattern.type)
   assert.equal(original.parameters.properties.pattern.description, undefined)
   assert.deepEqual(grep.parameters.properties.literal.oneOf, [

@@ -36,20 +36,19 @@ export function withLiteralGrep(grep, { maxMatches, ToolArgsError }) {
   return {
     ...grep,
     origin: grep,
-    description: 'Search file contents. Supply exactly one of literal or pattern. matches contains all collected hits; incomplete flags gaps in search coverage.'
-      + ` Direct inspection previews up to ${maxMatches} numbered matches (clipping long lines, with no spill file in run_code); filter or group matches in code when larger.`
-      + ' Invalid regexes reject; raw output overflow requires a narrower search.',
+    description: 'Search file contents using either literal or pattern. Returns collected hits in matches;'
+      + ` direct inspect previews up to ${maxMatches} numbered matches, and larger result sets can be filtered or grouped in code.`,
     parameters: {
       ...parameters,
       properties: {
         literal: {
           oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
-          description: 'Exact non-empty single-line text or non-empty list of texts without NUL (matches any entry), e.g. ".copy(" or [".copy(", ".clone("]. Do not escape regex characters.',
+          description: 'Exact single-line text or list of texts (matches any entry), matched verbatim, e.g. ".copy(" or [".copy(", ".clone("].',
         },
         ...parameters.properties,
         pattern: {
           ...parameters.properties.pattern,
-          description: 'Non-empty ripgrep regex, passed unchanged. Preserve backslashes with String.raw`\\.(copy|clone)\\(`.',
+          description: 'Ripgrep regex passed verbatim; use String.raw`\\.(copy|clone)\\(` to preserve backslashes.',
         },
       },
       required: parameters.required.filter(name => name !== 'pattern'),

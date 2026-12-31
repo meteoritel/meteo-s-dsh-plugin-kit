@@ -39,23 +39,22 @@ function fileBinding(tool, { readLimit, readMaxBytes, readMaxLineLength }) {
     origin: tool,
     guidance: withGuidance(
       tool,
-      'Use read — not shell cat, sed, head, or tail — for text files.'
-        + ' Read known paths directly with offset and limit; after a missing-path error, locate the real path before reading again.',
+      'Use read to inspect known text files directly, passing offset and limit when focusing on a slice of a large file.'
+        + ' Locate unknown paths with glob or grep before reading.',
     ),
-    description: `Read a numbered UTF-8 line window. Lines longer than ${readMaxLineLength} characters are clipped.`
-      + ' If lines is empty with totalLines > 0, the byte cap prevented progress. Do not repeat the same window.'
-      + ' Verify full coverage and no line clipping before passing text to a whole-document parser (e.g. JSON.parse).',
+    description: `Read a numbered UTF-8 line window (lines clip at ${readMaxLineLength} chars; output caps at ${readMaxBytes} bytes).`
+      + ' For whole-document parsing such as JSON.parse, confirm the returned lines cover totalLines intact.',
     parameters: {
       ...parameters,
       properties: {
         ...parameters.properties,
         offset: {
           ...offset,
-          description: 'First line. Positive integer, default 1. Past EOF rejects except 1 on an empty file. If the last line number is below totalLines, continue at that number plus one.',
+          description: '1-based starting line (positive integer, default 1). Continue from the last returned line number + 1 when additional lines are needed.',
         },
         limit: {
           ...limit,
-          description: `Maximum lines to return. Positive integer from 1 to ${readLimit}; defaults to ${readLimit}. The ${readMaxBytes}-byte cap can end the window earlier.`,
+          description: `Maximum lines to return (positive integer from 1 to ${readLimit}, default ${readLimit}); windows also end at the ${readMaxBytes}-byte cap.`,
         },
       },
     },
