@@ -1,0 +1,11 @@
+{
+  "meta": {
+    "title": "Running sessions",
+    "description": "List sessions with a running agent or subagent, or a green unread dot, above Workspaces. Select a title to open the conversation."
+  },
+  "ui": {
+    "title": "Running",
+    "unread": "Unread",
+    "untitled": "Untitled session"
+  }
+}

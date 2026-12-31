@@ -66,7 +66,12 @@ test('YAML preserves string scalars that would otherwise parse as numbers, flags
 test('root keeps shared services and the client anchor without changing Host tools', () => {
   assert.deepEqual(model.filter(row => !row.insert).map(row => row.id), ['preset-ptc'])
   const rootInsert = model.find(entry => !entry.id && Array.isArray(entry.insert))
-  assert.deepEqual(rootInsert.insert.map(row => row.id), ['meteo-persona', 'meteo-plan-api', KIT_MANIFEST.clientAnchor.patchId])
+  assert.deepEqual(rootInsert.insert.map(row => row.id), [
+    'meteo-persona', 'meteo-plan-api', 'meteo-running-sessions', KIT_MANIFEST.clientAnchor.patchId,
+  ])
+  assert.deepEqual(rootInsert.insert.find(row => row.id === 'meteo-running-sessions'), {
+    id: 'meteo-running-sessions', name: 'dsh-meteo-plugin-kit/running-sessions',
+  })
 
   const anchor = rootInsert.insert.find(entry => entry.id === KIT_MANIFEST.clientAnchor.patchId)
   assert.deepEqual(anchor, {

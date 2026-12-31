@@ -2,12 +2,13 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-`dsh-meteo-plugin-kit` extends **Agent Mode** (`ptc`) in DeepSeek Harness (DSH) with Coreutils Bash on Windows, `run_code` enhancements, session persona prompts, and [Markdown plan file review](#plan-review). Enhanced review is on by default. The bundle overrides only `preset-ptc`, leaving other built-in presets and their visibility unchanged.
+`dsh-meteo-plugin-kit` adds [running session shortcuts](#running-sessions) across workspaces to the DeepSeek Harness (DSH) sidebar. It extends **Agent Mode** (`ptc`) with Coreutils Bash on Windows, `run_code` enhancements, session persona prompts, and [Markdown plan file review](#plan-review). Enhanced review is on by default. The bundle overrides only `preset-ptc`, leaving other built-in presets and their visibility unchanged.
 
 ## Architecture
 
 | Component | Responsibility | DSH entry |
 | --- | --- | --- |
+| Running sessions | Lists active sessions and sessions with a green unread dot. Select a title to open the conversation. | `dsh-meteo-plugin-kit/running-sessions` |
 | Coreutils Bash terminal | Resolves Git Bash, MSYS2, and Microsoft Coreutils; provides a one-shot sandbox executor and a persistent terminal backend; injects Bash into Agent Mode while keeping official PowerShell available. | `dsh-meteo-plugin-kit/bash/executor`, `dsh-meteo-plugin-kit/bash/terminal` |
 | Agent Mode tools | Adapts `run_code` to session permissions, normalizes external tool parameters, and provides step-by-step examples, read limits and literal search. | `dsh-meteo-plugin-kit/ptc/registry`, `dsh-meteo-plugin-kit/ptc/fs`, `dsh-meteo-plugin-kit/ptc/search` |
 | Persona prompts | Manages persona files, session settings, commands, system prompt overrides, and the model-menu pane. | `dsh-meteo-plugin-kit/persona` |
@@ -23,6 +24,7 @@ dsh-meteo-plugin-kit/
 ├── dist/client.js               built Web entry
 ├── shared/                      thin unidirectional kernel (paths, atomic fs/locks, HTTP, client style/visibility)
 ├── components/
+│   ├── running-sessions/        sidebar shortcuts, component switch, and locales
 │   ├── bash/                    executor, terminal backend, runtime resolution, and display text
 │   ├── tools/                   Agent Mode tool registry, session permissions, schema normalization, read and search adapters
 │   ├── persona/                 Host, shared protocol, modular client panel/editor, locales, and built-in persona
@@ -36,9 +38,18 @@ dsh-meteo-plugin-kit/
 
 Components do not import one another and may only depend downward on `shared/`. Bash registers executors and tools through DSH. Tools projects tool parameters for Agent Mode without changing shared definitions. For example, Tools receives the `bash` parameter schema through the DSH registry rather than importing the Bash component. Persona registers prompt sections on Agent scopes. Plan works through session projections, the tool registry, the plan-mode controller, its Cordis bridge service, and an authenticated Web route.
 
-DSH discovers the Client artifact through the active bare-package row. The root entry `client/anchor.js` mounts with `group: true` and an empty `config` and carries no business logic. `dsh-meteo-plugin-kit/client` resolves to `dist/client.js`, built directly from `kit.manifest.mjs` to aggregate the Persona and Plan client installers using the host's React. The Persona Host plugin mounts separately on the `meteo-persona` row.
+DSH discovers the Client artifact through the active bare-package row. The root entry `client/anchor.js` mounts with `group: true` and an empty `config` and carries no business logic. `dsh-meteo-plugin-kit/client` resolves to `dist/client.js`, built directly from `kit.manifest.mjs` to aggregate the client installers using the host’s React and React DOM. The Persona Host plugin mounts separately on the `meteo-persona` row.
 
-Root `locale/*.json` files provide the bundle title and description. Module `locale` subpaths export bilingual metadata; `./persona/locale/*.json` and `./plan/locale/*.json` also contain client UI strings. The plugin detail page lists only top-level inserted rows, not the preset-local review switch.
+Root `locale/*.json` files provide the bundle title and description. Module `locale` subpaths export bilingual metadata; components with a user interface also provide their client strings there. The plugin detail page lists only top-level inserted rows, not the preset-local review switch.
+
+<a id="running-sessions"></a>
+## Running sessions
+
+The expanded sidebar lists conversations across workspaces above **Workspaces**, in DSH list order. A session stays in the list while its main agent or a direct subagent is running. Subagents have no separate shortcuts. Once work stops, sessions with a green unread dot stay until DSH marks them as read. A red failure indicator alone does not keep a shortcut visible.
+
+Select a title to open the session. Sessions without a title appear as **Untitled session**. Archived and side sessions are excluded, and the section hides when empty.
+
+Toggle **Running sessions** (`meteo-running-sessions`) under **Plugins → meteo的插件库 → Settings → Components**. The switch is on by default. Turning it off hides the shortcuts without stopping any session.
 
 <a id="plan-review"></a>
 ## Markdown plan file review

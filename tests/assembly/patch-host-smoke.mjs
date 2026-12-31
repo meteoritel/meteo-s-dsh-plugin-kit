@@ -36,6 +36,7 @@ for (const id of ['preset-chat', 'preset-standard', 'preset-minimal', 'pwsh-sand
 }
 assert.equal(byId.get('meteo-persona')?.name, 'dsh-meteo-plugin-kit/persona')
 assert.equal(byId.get('meteo-plan-api')?.name, 'dsh-meteo-plugin-kit/plan/api')
+assert.equal(byId.get('meteo-running-sessions')?.name, 'dsh-meteo-plugin-kit/running-sessions')
 assert.equal(byId.get(KIT_MANIFEST.clientAnchor.patchId)?.name, KIT_MANIFEST.packageName)
 assert.equal(byId.get(KIT_MANIFEST.clientAnchor.patchId)?.group, true)
 assert.ok(byId.get('optional-persistent-terminals').config.some(row => row.id === 'meteo-bash-terminal-global'))

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { buildSync } from 'esbuild'
 import { deriveClientInject, deriveExpectedExports, KIT_MANIFEST } from '../../kit.manifest.mjs'
+import { createElement } from '../plan/elements.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -62,15 +63,17 @@ test('component dependencies stay local or shared, and shared has no upward depe
   }
 })
 
-function loadClient(scope) {
+function loadClient(scope, services = {}, { React = {}, ReactDOM = {}, document } = {}) {
   let definition
   vm.runInNewContext(read(pkg.exports['./client']), {
     TextEncoder, TextDecoder,
+    document,
     window: { __ModuleLoader__: { load(value) { definition = value } } },
   }, { filename: pkg.exports['./client'] })
   const plugin = definition.factory(id => {
-    if (id !== 'react') throw new Error(`Unsupported client dependency: ${id}`)
-    return {}
+    if (id === 'react') return React
+    if (id === 'react-dom') return ReactDOM
+    throw new Error(`Unsupported client dependency: ${id}`)
   })
   const slots = new Map()
   const locales = new Map()
@@ -78,6 +81,7 @@ function loadClient(scope) {
   plugin.apply({
     sessions: { scope },
     inject(keys, install) { install(this) },
+    remoteAccess: { whenAccess() {} },
     contextMenus: { register() { return () => {} } },
     sidebarRightTabs: { register(value) { tab = value } },
     on() {},
@@ -87,14 +91,18 @@ function loadClient(scope) {
       register(namespace, strings) { locales.set(namespace, structuredClone(strings)) },
     },
     slots: {
-      inject(name, register) { register() },
-      register(options) { slots.set(options.name, options) },
+      inject(name, register) {
+        register()
+        return () => slots.delete(name)
+      },
+      register(options, component) { slots.set(options.name, { ...options, component }) },
     },
+    ...services,
   })
   return { id: definition.id, inject: [...plugin.inject], slots, tab, locales }
 }
 
-test('the built client wires the persona pane and plan tab to their registered translations', () => {
+test('the built client registers the translations for each component', () => {
   const { id, inject, slots, tab, locales } = loadClient()
   assert.equal(id, pkg.name)
   assert.deepEqual(inject, deriveClientInject(KIT_MANIFEST))
@@ -109,7 +117,7 @@ test('the built client wires the persona pane and plan tab to their registered t
     assert.equal(slots.has(retired), false, retired)
   }
 
-  const byComponent = { persona: pane.locale, plan: sidebar.locale }
+  const byComponent = { persona: pane.locale, plan: sidebar.locale, 'running-sessions': 'meteo-running-sessions' }
   for (const [component, namespace] of Object.entries(byComponent)) {
     const registered = locales.get(namespace)
     assert.deepEqual(Object.keys(registered).sort(), ['en', 'zh'])
@@ -123,6 +131,115 @@ test('the built client wires the persona pane and plan tab to their registered t
       }
     }
   }
+})
+
+test('running sessions follow the native component switch without remounting other features', async () => {
+  const opened = []
+  const moduleName = 'dsh-meteo-plugin-kit/running-sessions'
+  const state = enabled => ({ ok: true, value: { entries: [{ moduleName, enabled }] } })
+  let inventory = state(true)
+  let dispose
+  const listeners = new Map()
+  const listen = (name, callback) => {
+    listeners.set(name, callback)
+    return () => listeners.delete(name)
+  }
+  const { slots } = loadClient(undefined, {
+    uiWorkspace: { openSession: id => opened.push(id) },
+    remoteAccess: {
+      whenAccess(action, mount) {
+        assert.equal(action, 'pluginInventory/list')
+        dispose = mount()
+      },
+    },
+    remote: { $on: listen, pluginInventory: { list: () => inventory } },
+    on: listen,
+  })
+  await Promise.resolve()
+  const layer = 'sidebar.session.action'
+  const other = slots.get('conversation.input.model.pane')
+  const refresh = listeners.get('plugin-manager/changed')
+  assert.equal(slots.get(layer).locale, 'meteo-running-sessions')
+  slots.get(layer).inject().openSession('another-workspace-session')
+  assert.deepEqual(opened, ['another-workspace-session'])
+
+  const stale = Promise.withResolvers()
+  inventory = stale.promise
+  const reconnect = listeners.get('connection/reset')()
+  inventory = state(false)
+  await refresh()
+  stale.resolve(state(true))
+  await reconnect
+  assert.equal(slots.has(layer), false)
+  assert.equal(slots.get('conversation.input.model.pane'), other)
+  assert.ok(slots.has('sidebar.right.pane.tab'))
+
+  inventory = state(true)
+  await refresh()
+  assert.ok(slots.has(layer))
+  const lastRefresh = refresh()
+  dispose()
+  await lastRefresh
+  assert.equal(slots.has(layer), false)
+  assert.equal(listeners.has('plugin-manager/changed'), false)
+  assert.equal(listeners.has('connection/reset'), false)
+})
+
+test('the built sidebar uses snapshot selectors and updates the same shortcut from running to unread to read', async () => {
+  const navigation = { isConnected: true }
+  let target = null
+  const entries = [{ moduleName: 'dsh-meteo-plugin-kit/running-sessions', enabled: true }]
+  const { slots } = loadClient(undefined, {
+    remoteAccess: { whenAccess(action, mount) { return mount() } },
+    remote: { $on() {}, pluginInventory: { list: () => ({ ok: true, value: { entries } }) } },
+  }, {
+    document: { querySelector: () => navigation },
+    React: {
+      Fragment: Symbol('Fragment'),
+      createElement,
+      useState() { return [target, next => { target = next }] },
+      useLayoutEffect(effect) { effect() },
+    },
+    ReactDOM: {
+      createPortal(section, container) {
+        assert.equal(container, navigation)
+        return section
+      },
+    },
+  })
+  await Promise.resolve()
+  const { component: Layer } = slots.get('sidebar.session.action')
+  const list = {
+    ids: ['parent'],
+    byId: { parent: { title: 'Parent', retainedBy: {}, running: false } },
+    projectionsBySession: {},
+  }
+  let rows
+  function render(status) {
+    const layer = Layer({
+      wide: true, children: 'New session', t: key => key,
+      usePanelInfo: select => select({ activePanelId: null }),
+      useSessionStatus: select => select(new Map([['parent', status]])),
+      useWorkspaces: select => select({ archivedSessionIds: [] }),
+      useSessions(select, equal) {
+        const next = select(list)
+        if (!rows || !equal(rows, next)) rows = next
+        return rows
+      },
+    })
+    assert.equal(layer.props.children[0], 'New session')
+    return layer.props.children[1]
+  }
+
+  assert.equal(render({ running: true }), null)
+  const button = section => section.props.children.find(child => child.type === 'button')
+  const active = button(render({ running: true }))
+  assert.equal(active.props.title, 'Parent')
+  assert.equal(active.props['data-state'], 'running')
+  const unread = button(render({ running: false, completionUnread: true }))
+  assert.equal(unread.props['data-state'], 'unread')
+  assert.equal(unread.props['aria-label'], 'Parent · unread')
+  assert.equal(render({ running: false, completionUnread: false }), null)
 })
 
 function personaCommand(execute) {

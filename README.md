@@ -2,12 +2,13 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-`dsh-meteo-plugin-kit` 面向 DeepSeek Harness（DSH）的**智能体模式**（`ptc`），提供 Windows Coreutils Bash、`run_code` 工具增强、会话人格提示词和 [Markdown 计划文件审阅](#plan-review)。增强审阅默认开启。插件只覆盖 `preset-ptc`，不改变其他内置预设的配置和可见性。
+`dsh-meteo-plugin-kit` 在 DeepSeek Harness（DSH）侧栏提供跨工作区的[处理中会话快捷入口](#running-sessions)，并为**智能体模式**（`ptc`）提供 Windows Coreutils Bash、`run_code` 工具增强、会话人格提示词和 [Markdown 计划文件审阅](#plan-review)。增强审阅默认开启。插件只覆盖 `preset-ptc`，不改变其他内置预设的配置和可见性。
 
 ## 架构
 
 | 组件 | 职责 | DSH 入口 |
 | --- | --- | --- |
+| 处理中会话 | 显示仍在工作或带未读绿点的会话，点击标题打开对应会话。 | `dsh-meteo-plugin-kit/running-sessions` |
 | Coreutils Bash 终端 | 解析 Git Bash、MSYS2 与 Microsoft Coreutils，提供一次性沙箱执行器和持久终端后端，并把 Bash 能力注入智能体模式；官方 PowerShell 保持可用。 | `dsh-meteo-plugin-kit/bash/executor`、`dsh-meteo-plugin-kit/bash/terminal` |
 | 智能体工具增强 | 按会话权限调整 `run_code` 声明，归一化外部工具参数，提供分步示例、读取范围说明和字面量搜索。 | `dsh-meteo-plugin-kit/ptc/registry`、`dsh-meteo-plugin-kit/ptc/fs`、`dsh-meteo-plugin-kit/ptc/search` |
 | 人格提示词 | 管理人格文件、会话开关、命令、系统提示词覆盖与模型菜单面板。 | `dsh-meteo-plugin-kit/persona` |
@@ -23,6 +24,7 @@ dsh-meteo-plugin-kit/
 ├── dist/client.js               构建生成的 Web 入口
 ├── shared/                      单向被依赖的薄共享内核（路径、原子文件、HTTP、客户端样式/可见性）
 ├── components/
+│   ├── running-sessions/        侧栏快捷入口、组件开关与双语文案
 │   ├── bash/                    执行器、终端后端、运行时解析与显示文案
 │   ├── tools/                   智能体工具注册表、会话权限裁剪、schema 归一化、读取与搜索适配
 │   ├── persona/                 Host、协议常量、客户端模块化面板/编辑器、双语字典与内置人格
@@ -36,9 +38,18 @@ dsh-meteo-plugin-kit/
 
 业务组件之间没有直接导入，仅允许单向依赖 `shared/`。Bash 通过 DSH 注册执行器和工具，Tools 为智能体模式生成独立的工具参数声明，Persona 向 Agent 作用域注册提示词段，Plan 通过会话投影、工具注册、计划控制器、Cordis 桥接服务与认证 Web 路由工作。Tools 可能处理到 `bash` 的工具定义，但数据经过 DSH 注册表传递，不是模块依赖。
 
-DSH 从裸包名挂载的活动行发现 Client 产物。包根入口 `client/anchor.js` 以 `group: true` 和空 `config` 挂载，只负责加载，不承载业务。`dsh-meteo-plugin-kit/client` 指向 `dist/client.js`，构建脚本根据 `kit.manifest.mjs` 自动聚合 Persona 和 Plan 客户端安装器。Persona 的 Host 入口是独立的 `meteo-persona` 行。
+DSH 从裸包名挂载的活动行发现 Client 产物。包根入口 `client/anchor.js` 以 `group: true` 和空 `config` 挂载，只负责加载，不承载业务。`dsh-meteo-plugin-kit/client` 指向 `dist/client.js`，构建脚本根据 `kit.manifest.mjs` 聚合各组件的客户端安装器。Persona 的 Host 入口是独立的 `meteo-persona` 行。
 
-根 `locale/*.json` 提供插件库的标题与简介。各模块的 `locale` 子路径导出双语元数据；`./persona/locale/*.json` 与 `./plan/locale/*.json` 同时包含对应客户端界面文案。插件详情页的组件区只列顶层插入行，预设内的审阅开关不在这里。
+根 `locale/*.json` 提供插件库的标题与简介。各模块的 `locale` 子路径导出双语元数据；带界面的组件还在其中提供客户端文案。插件详情页的组件区只列顶层插入行，预设内的审阅开关不在这里。
+
+<a id="running-sessions"></a>
+## 处理中会话
+
+展开侧栏后，「处理中」在「工作区」上方按 DSH 列表顺序显示各工作区的主会话。主代理或直接子代理仍在工作时，列表保留主会话入口，不单列子代理。工作结束后，带未读绿点的会话会保留到 DSH 将其标为已读。红色失败提醒不会单独保留入口。
+
+点击标题打开会话。标题尚未生成时显示「未命名会话」。已归档会话和侧边会话不显示，列表为空时整个区域隐藏。
+
+在「插件 → meteo的插件库 → 设置 → 组件」中单独开关「处理中会话」（`meteo-running-sessions`），默认开启。关闭快捷入口不会中止会话。
 
 <a id="plan-review"></a>
 ## Markdown 计划文件审阅

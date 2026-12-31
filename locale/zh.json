@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "meteo的插件库",
-    "description": "为 DSH 智能体模式提供 Coreutils Bash、run_code 工具增强、人格提示词和可选的计划审阅。"
+    "description": "提供处理中会话快捷入口，以及智能体模式的 Coreutils Bash、run_code 工具增强、人格提示词和计划审阅。"
   }
 }

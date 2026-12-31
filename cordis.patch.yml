@@ -5,6 +5,8 @@
       name: dsh-meteo-plugin-kit/persona
     - id: meteo-plan-api
       name: dsh-meteo-plugin-kit/plan/api
+    - id: meteo-running-sessions
+      name: dsh-meteo-plugin-kit/running-sessions
     - id: meteo-persona-client-anchor
       name: dsh-meteo-plugin-kit
       group: true

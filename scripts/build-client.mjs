@@ -11,7 +11,7 @@ const requires = clients
   .map(({ client }) => `    const { ${client.installer} } = require(${JSON.stringify(client.entry)})`)
   .join('\n')
 const calls = clients
-  .map(({ client }) => `        ${client.installer}(ctx, React)`)
+  .map(({ client }) => `        ${client.installer}(ctx, React, ReactDOM)`)
   .join('\n')
 
 const entrySource = [
@@ -19,6 +19,7 @@ const entrySource = [
   `  id: ${JSON.stringify(KIT_MANIFEST.packageName)},`,
   '  factory(hostRequire) {',
   "    const React = hostRequire('react')",
+  "    const ReactDOM = hostRequire('react-dom')",
   requires,
   '    return {',
   `      inject: ${JSON.stringify(inject)},`,

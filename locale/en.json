@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "meteo的插件库",
-    "description": "Adds Coreutils Bash, run_code enhancements, persona prompts and optional plan reviews to DSH Agent Mode."
+    "description": "Adds running session shortcuts, plus Coreutils Bash, run_code enhancements, persona prompts and plan reviews for Agent Mode."
   }
 }

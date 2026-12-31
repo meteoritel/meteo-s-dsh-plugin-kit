@@ -85,6 +85,24 @@ export const KIT_MANIFEST = Object.freeze({
         mode: 'enhanced',
       }),
     }),
+    Object.freeze({
+      id: 'running-sessions',
+      dir: 'components/running-sessions',
+      localeDir: 'components/running-sessions/locale',
+      exports: Object.freeze({
+        './running-sessions': './components/running-sessions/index.js',
+      }),
+      client: Object.freeze({
+        entry: './components/running-sessions/client/index.js',
+        installer: 'installRunningSessions',
+        inject: Object.freeze(['slots', 'locale']),
+      }),
+      patch: Object.freeze({
+        rootInserts: Object.freeze([
+          Object.freeze({ id: 'meteo-running-sessions', name: 'dsh-meteo-plugin-kit/running-sessions' }),
+        ]),
+      }),
+    }),
   ]),
 })
 

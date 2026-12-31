@@ -2,7 +2,7 @@
   "name": "dsh-meteo-plugin-kit",
   "version": "2.2.0",
   "private": false,
-  "description": "Adds Coreutils Bash, run_code enhancements, persona prompts and optional plan reviews to DeepSeek Harness Agent Mode.",
+  "description": "Adds running session shortcuts, Coreutils Bash, run_code enhancements, persona prompts and plan reviews to DeepSeek Harness.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -49,7 +49,9 @@
     "./plan": "./components/plan/index.js",
     "./plan/locale/*.json": "./components/plan/locale/*.json",
     "./plan/api": "./components/plan/http.js",
-    "./plan/api/locale/*.json": "./components/plan/locale/*.json"
+    "./plan/api/locale/*.json": "./components/plan/locale/*.json",
+    "./running-sessions": "./components/running-sessions/index.js",
+    "./running-sessions/locale/*.json": "./components/running-sessions/locale/*.json"
   },
   "files": [
     "client/anchor.js",
