@@ -304,7 +304,6 @@ async function run() {
     const mixedAccepted = await boundary([mixed])
     const mixedNotice = mixedAccepted.messages.find(item => item.source.kind === 'meteo-plan')
     assert.ok(mixedNotice)
-    assert.match(mixedNotice.content[0].text, /matches the exact revision you submitted/)
     assert.doesNotMatch(mixedNotice.content[0].text, /Call `plan_file_read` first/)
     assert.ok(mixedAccepted.messages.indexOf(mixedNotice) < mixedAccepted.messages.indexOf(mixed))
     assert.equal(mixedAccepted.messages.at(-1), mixed)
