@@ -12,23 +12,55 @@ const READ_EXAMPLE = "- Inspecting a tool result directly shows the text that to
 const SDK_DECLARATIONS = '\n\nProgram-only SDK bindings:\n\n```ts\n'
 const BASH_CALL = /inspect\((await tools\.bash\(\{ (?:description: 'Show current directory', )?command: 'pwd' \}\))\)/
 
+function acceptsValue(node, value) {
+  if (!node) return false
+  if (Array.isArray(node.oneOf)) {
+    return node.oneOf.filter(branch => acceptsValue(branch, value)).length === 1
+  }
+  if (node.type === 'array') {
+    return Array.isArray(value) && (!node.items || value.every(item => acceptsValue(node.items, item)))
+  }
+  if (node.type === 'integer') {
+    if (!Number.isInteger(value)) return false
+  } else if (node.type !== typeof value) {
+    return false
+  }
+  return (node.const === undefined || node.const === value) && (!node.enum || node.enum.includes(value))
+}
+
 function acceptsExample(schema, args) {
   if (schema?.type !== 'object' || schema.oneOf) return false
   if (schema.required?.some(key => !Object.hasOwn(args, key))) return false
-  return Object.entries(args).every(([key, value]) => {
-    const field = schema.properties?.[key]
-    if (!field || field.oneOf) return false
-    if (field.type !== typeof value && !(field.type === 'integer' && Number.isInteger(value))) return false
-    return (field.const === undefined || field.const === value) && (!field.enum || field.enum.includes(value))
-  })
+  return Object.entries(args).every(([key, value]) => acceptsValue(schema.properties?.[key], value))
 }
 
 function fileExamples(tools) {
   const examples = []
+  const grep = tools.get('grep')?.parameters
   const read = tools.get('read')?.parameters
-  if (acceptsExample(read, { file_path: 'README.md' })) {
+  const canMultiGrep = acceptsExample(grep, { literal: ['intro', 'missing'] })
+  const canReadWindow = acceptsExample(read, { file_path: 'README.md', offset: 1, limit: 3 })
+
+  if (canMultiGrep && canReadWindow) {
+    examples.push([
+      "const found = await tools.grep({ literal: ['intro', 'missing'] })",
+      'if (found.matches.length === 1) {',
+      '  const hit = found.matches[0]',
+      '  const excerpt = await tools.read({ file_path: hit.path, offset: Math.max(1, hit.lineNumber - 1), limit: 3 })',
+      '  inspect(excerpt)',
+      '} else {',
+      '  inspect({ count: found.matches.length, files: [...new Set(found.matches.map(m => m.path))].slice(0, 10) })',
+      '}',
+    ].join('\n'))
+  } else if (canMultiGrep) {
+    examples.push([
+      "const found = await tools.grep({ literal: ['intro', 'missing'] })",
+      'inspect({ count: found.matches.length, files: [...new Set(found.matches.map(m => m.path))].slice(0, 10) })',
+    ].join('\n'))
+  } else if (acceptsExample(read, { file_path: 'README.md' })) {
     examples.push("const file = await tools.read({ file_path: 'README.md' })\ninspect(file)")
   }
+
   if (['package.json', 'README.md'].every(file_path => acceptsExample(read, { file_path, limit: 1 }))) {
     examples.push([
       'const results = await Promise.all([',
@@ -78,22 +110,24 @@ export function projectSdkInstructions(sdk, bindings, program) {
   instructions = instructions.replace(JSON_RULE, JSON_RULE
     + ' Arguments are snapshotted before dispatch. Omit optional properties you do not set;'
     + ' explicit `undefined` rejects the call before the tool starts.')
-  instructions += '- Pass unmodified results individually to `inspect` to keep their rendered text.'
+  instructions += '- Pass small unmodified results (such as a read window) individually to `inspect` to keep their rendered text;'
+    + ' for large search or listing results, filter, group, or summarize in code before calling `inspect`.'
     + ' Use `Promise.allSettled` when every independent outcome matters, even on rejection.'
   const preamble = [instructions, program].filter(Boolean).join('\n\n')
   return preamble + fileExamples(tools) + sdk.slice(end)
 }
 
-function projectBinding(tool) {
+export function projectBinding(tool, options) {
+  let binding = tool
   try {
     assertSupportedJsonSchema(tool.parameters)
   } catch (error) {
     if (!(error instanceof JsonSchemaError)) {
       throw error
     }
-    return { ...tool, origin: tool, parameters: normalizeJsonSchema(tool.parameters) }
+    binding = { ...tool, origin: tool, parameters: normalizeJsonSchema(tool.parameters) }
   }
-  return projectCommandBinding(tool)
+  return projectCommandBinding(binding, options)
 }
 
 class PtcRegistry extends PtcToolRegistry {
@@ -113,7 +147,9 @@ class PtcRegistry extends PtcToolRegistry {
 
   // Only project schemas for the SDK and program dispatch. The Host owns the shared definitions.
   bindings(scope, toolStep) {
-    return super.bindings(scope, toolStep).map(projectBinding)
+    const resolved = super.bindings(scope, toolStep)
+    const preferBashOverPwsh = resolved.some(tool => tool.name === 'pwsh')
+    return resolved.map(tool => projectBinding(tool, { preferBashOverPwsh }))
   }
 
   renderSdk(toolStep) {

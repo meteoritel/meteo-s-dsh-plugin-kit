@@ -3,6 +3,10 @@ import { apply as applyFs } from '@deepseek-ai/dsh-tool-fs'
 export { Config, inject } from '@deepseek-ai/dsh-tool-fs'
 export const name = 'meteo-ptc-fs'
 
+function withGuidance(tool, text) {
+  return tool.guidance ? { ...tool.guidance, text } : undefined
+}
+
 function fileBinding(tool, { readLimit, readMaxBytes, readMaxLineLength }) {
   const { parameters } = tool
   if (tool.name === 'apply_patch') {
@@ -14,6 +18,11 @@ function fileBinding(tool, { readLimit, readMaxBytes, readMaxLineLength }) {
     return {
       ...tool,
       origin: tool,
+      guidance: withGuidance(
+        tool,
+        'Prefer apply_patch over separate edit calls for changes across files or separated regions.'
+          + ' Give each hunk enough contiguous surrounding context from the current file to match one place.',
+      ),
       parameters: { ...parameters, properties: { ...parameters.properties, input: patch } },
       description: 'Patch UTF-8 files. Preflight rejection changes nothing. A partial commit can return normally without rollback.'
         + ' Check cancelled and operations[].status, not just affectedPaths. Keep completed changes; skipped means not run.'
@@ -28,8 +37,14 @@ function fileBinding(tool, { readLimit, readMaxBytes, readMaxLineLength }) {
   return {
     ...tool,
     origin: tool,
+    guidance: withGuidance(
+      tool,
+      'Use read — not shell cat, sed, head, or tail — for text files.'
+        + ' Read known paths directly with offset and limit; after a missing-path error, locate the real path before reading again.',
+    ),
     description: `Read a numbered UTF-8 line window. Lines longer than ${readMaxLineLength} characters are clipped.`
-      + ' If lines is empty with totalLines > 0, the byte cap prevented progress. Do not repeat the same window.',
+      + ' If lines is empty with totalLines > 0, the byte cap prevented progress. Do not repeat the same window.'
+      + ' Verify full coverage and no line clipping before passing text to a whole-document parser (e.g. JSON.parse).',
     parameters: {
       ...parameters,
       properties: {

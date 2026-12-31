@@ -28,7 +28,7 @@ async function declaration(agent, toolStep = ToolStep.capture(agent.ctx.get('too
   assert.match(sdk, /tools\.grep/)
   assert.match(prompt.sections.find(section => section.name === 'tools:ptc-only').text, /`run_code`/)
   assert.deepEqual(prompt.tools.map(tool => tool.name), ['run_code'])
-  return { entry: prompt.tools[0], sdk }
+  return { entry: prompt.tools[0], sdk, sections: new Map(prompt.sections.map(section => [section.name, section.text])) }
 }
 
 function declarations(sdk) {
@@ -58,13 +58,14 @@ function checkExamples() {
   }
   const incompatible = render([
     { name: 'bash', parameters: object({ ...bash, command: { type: 'string', const: 'other' } }) },
+    { name: 'grep', parameters: object({ literal: { oneOf: [{ type: 'string', const: 'other' }, { type: 'array', items: { type: 'integer' } }] } }) },
     { name: 'read', parameters: object({ file_path: { type: 'string', enum: ['other'] }, limit: { type: 'number' } }) },
     { name: 'write', parameters: object({ file_path: string, content: string, extra: string }, ['extra']) },
     { name: 'apply_patch', parameters: object({}) },
     { name: 'read_image', parameters: object({}) },
     { name: 'other-tool', parameters: object({}) },
   ])
-  assert.doesNotMatch(incompatible, /tools\.(?:bash|read|write|apply_patch)\(/)
+  assert.doesNotMatch(incompatible, /tools\.(?:bash|grep|read|write|apply_patch)\(/)
   const single = render([{ name: 'read', parameters: object({ file_path: string }) }])
   assert.match(single, /const file = await tools\.read/)
   assert.doesNotMatch(single, /const results =/)
@@ -84,9 +85,15 @@ async function checkVisibility() {
   const before = await declaration(agent, step)
   assert.match(before.sdk, /Promise\.all\(\[[\s\S]*?tools\.read\(/)
   const release = tools.restrict({ deny: ['read', 'write', 'apply_patch', 'glob'] })
-  assert.deepEqual(await declaration(agent, step), before)
+  const pinned = await declaration(agent, step)
+  assert.deepEqual({ entry: pinned.entry, sdk: pinned.sdk }, { entry: before.entry, sdk: before.sdk })
   const hidden = await declaration(agent)
   assert.doesNotMatch(hidden.sdk, /tools\.(?:read|write|apply_patch|glob)\b|affectedPaths|totalLines|all collected paths/)
+  assert.match(hidden.sdk, /tools\.grep\(\{ literal: \['intro', 'missing'\] \}\)/)
+  for (const name of ['tool:read', 'tool:write', 'tool:apply_patch', 'tool:glob']) {
+    assert.equal(hidden.sections.get(name) ?? '', '', name)
+  }
+  assert.match(hidden.sections.get('tool:grep'), /first call for symbols or error text/)
   release()
   assert.deepEqual(await declaration(agent), before)
 }
@@ -169,9 +176,9 @@ async function checkHostPolicy(agent, other, full, restricted) {
   const hosted = await declaration(agent)
   const hostParam = hosted.entry.parameters.properties.host
   assert.equal(hostParam.type, 'string')
-  function withHost({ entry, sdk }) {
+  function withHost({ entry, sdk, sections }) {
     const properties = { ...entry.parameters.properties, host: hostParam }
-    return { entry: { ...entry, parameters: { ...entry.parameters, properties } }, sdk }
+    return { entry: { ...entry, parameters: { ...entry.parameters, properties } }, sdk, sections }
   }
   assert.deepEqual(hosted, withHost(full))
   assert.deepEqual(await declaration(other), withHost(restricted))
@@ -241,14 +248,20 @@ try {
   assert.equal(declarations(restricted.sdk), declarations(native.sdk))
   assert.match(restricted.sdk, /snapshotted before dispatch/)
   assert.match(restricted.sdk, /6-byte cap/)
+  assert.match(restricted.sdk, /whole-document parser \(e\.g\. JSON\.parse\)/)
   assert.match(restricted.sdk, /Merge overlapping hunks/)
   assert.match(restricted.sdk, /operations\[\]\.status[\s\S]*both ends of a move/)
   assert.ok(restricted.sdk.includes('String.raw`\\.(copy|clone)\\(`'))
-  assert.match(restricted.sdk, /all collected paths[\s\S]*keeps the first paths/)
-  assert.match(restricted.sdk, /all collected hits; incomplete/)
+  assert.match(restricted.sdk, /all collected paths[\s\S]*keeps the first paths[\s\S]*no spill file in run_code/)
+  assert.match(restricted.sdk, /all collected hits; incomplete[\s\S]*no spill file in run_code/)
   assert.match(restricted.sdk, /Omit optional properties/)
   assert.match(restricted.sdk, /ToolCallError[\s\S]*toolName[\s\S]*message/)
   assert.doesNotMatch(restricted.sdk, /inspect\(await tools\.read/)
+  assert.match(restricted.sections.get('tool:apply_patch'), /contiguous surrounding context/)
+  assert.doesNotMatch(restricted.sections.get('tool:apply_patch'), /not rolled back|checked first/)
+  assert.match(restricted.sections.get('tool:read'), /Read known paths directly.*locate the real path/)
+  assert.match(restricted.sections.get('tool:glob'), /files only, not directories.*permitted read-only shell/)
+  assert.match(restricted.sections.get('tool:grep'), /first call for symbols or error text.*proves nothing about file existence/)
   checkExamples()
   await checkVisibility()
   assert.deepEqual(await declaration(agent), restricted)
@@ -286,10 +299,10 @@ try {
 
   const grep = ctx.tools.getRegistration('grep')
   const sdk = ptc.renderToolsSdk([grep])
-  assert.match(sdk, /literal\?: string/)
+  assert.match(sdk, /literal\?: string \| string\[\]/)
   assert.match(sdk, /pattern\?: string/)
   assert.deepEqual(grep.origin.parameters.required, ['pattern'])
-  for (const args of [{}, { literal: 'x', pattern: 'y' }, { literal: '' }, { pattern: '' }, { literal: 'x', include: '!foo' }]) {
+  for (const args of [{}, { literal: 'x', pattern: 'y' }, { literal: '' }, { literal: [] }, { literal: ['x', ''] }, { pattern: '' }, { literal: 'x', include: '!foo' }]) {
     await assert.rejects(grep.execute(args, { signal: AbortSignal.timeout(2000) }), { code: 'INVALID_ARGS' })
   }
 
@@ -297,19 +310,22 @@ try {
   const lines = [...terms, 'Xcopy(', 'a', 'b', '中文', 'foobar'].join('\n')
   writeFileSync(path.join(dir, 'Search.java'), lines)
   writeFileSync(path.join(dir, 'Excluded.txt'), lines)
+  const multiTerms = ['.copy(', 'a|b', String.raw`C:\src\x`, '.copy(']
   const code = `
     const path = ${JSON.stringify(dir)}
     const terms = ${JSON.stringify(terms)}
     const search = async literal => (await tools.grep({ literal, path, include: '*.java' })).matches.map(m => m.line)
     const hits = await Promise.all(terms.map(search))
+    const multi = await tools.grep({ literal: ${JSON.stringify(multiTerms)}, path, include: '*.java' })
     const regex = await tools.grep({ pattern: '^(a|b)$', path, include: '*.java' })
     const files = await tools.glob({ pattern: '*.java', path })
-    inspect(JSON.stringify({ hits, regex: regex.matches.map(m => m.line), files: files.paths }))
+    inspect(JSON.stringify({ hits, multi: multi.matches.map(m => m.line), regex: regex.matches.map(m => m.line), files: files.paths }))
   `
   const result = await runCode(agent, 'ptc-check', { code, description: 'Verify literal and regex searches' })
   assert.equal(result.isError, false, JSON.stringify(result.content))
-  const { hits, regex, files } = JSON.parse(result.value.logs.join(''))
+  const { hits, multi, regex, files } = JSON.parse(result.value.logs.join(''))
   assert.deepEqual(hits, terms.map(term => [term]))
+  assert.deepEqual(multi, ['.copy(', 'a|b', String.raw`C:\src\x`])
   assert.deepEqual(regex, ['a', 'b'])
   assert.deepEqual(files.map(file => path.basename(file)), ['Search.java'])
   await checkHostPolicy(agent, other, full, restricted)

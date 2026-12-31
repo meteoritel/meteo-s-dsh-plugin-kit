@@ -32,6 +32,26 @@ export const cases = {
     route: [{ name: 'grep', queries: [{ literal: 'WX_ERR_417' }, { pattern: 'WX_ERR_417' }] }],
     answer: 'engine/loader.js:1',
   },
+  multiLocate: {
+    task: 'Find any occurrence of WX_ERR_417 or NO_SUCH_SYM and read the matched line window.',
+    route: [
+      { name: 'grep', queries: [{ literal: ['WX_ERR_417', 'NO_SUCH_SYM'] }] },
+      { name: 'read', file_path: 'engine/loader.js' },
+    ],
+    answer: 'engine/loader.js:1:throw new Error("WX_ERR_417")',
+  },
+  decoy: {
+    task: 'Find day.conf under profiles rather than legacy and report its region.',
+    initial: { 'legacy/day.conf': 'region=east\n', '.hidden.conf': 'region=north\n' },
+    route: [{ name: 'glob', pattern: 'day.conf', path: 'profiles' }, day],
+    answer: 'west',
+  },
+  clipped: {
+    task: 'Read data.json and detect line clipping before calling JSON.parse.',
+    initial: { 'data.json': `{"payload":"${'x'.repeat(2100)}"}\n` },
+    route: [{ name: 'read', file_path: 'data.json' }],
+    answer: 'clipped',
+  },
   mention: {
     task: 'Is there a file named config.ts?',
     route: [{ name: 'glob', pattern: 'config.ts', outcome: 'empty' }], answer: false,
@@ -80,12 +100,20 @@ export const cases = {
   },
 }
 
+function normalizePathValue(key, value) {
+  return (key === 'file_path' || key === 'path') && typeof value === 'string'
+    ? value.replaceAll('\\', '/')
+    : value
+}
+
 function matchesOperation(step, { name, args }) {
   if (name !== step.name) return false
-  if (step.queries && !step.queries.some(query => args?.literal === query.literal && args?.pattern === query.pattern)) {
+  if (step.queries && !step.queries.some(query => isDeepStrictEqual(args?.literal, query.literal) && args?.pattern === query.pattern)) {
     return false
   }
-  return ['command', 'file_path', 'pattern', 'path'].every(key => step[key] === undefined || args?.[key] === step[key])
+  return ['command', 'file_path', 'pattern', 'path'].every(
+    key => step[key] === undefined || normalizePathValue(key, args?.[key]) === normalizePathValue(key, step[key]),
+  )
 }
 
 // These are evidence requirements for the controlled tasks, not a general Shell or intent parser.

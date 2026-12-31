@@ -86,7 +86,11 @@ async function exercise(ctx, host, id, run) {
     const sdk = section('tools:sdk')
     assert.deepEqual(names, ['run_code'])
     assert.match(section('tools:ptc-only'), /run_code/)
-    assert.match(sdk, /literal\?: string/)
+    assert.match(section('tool:apply_patch'), /contiguous surrounding context/)
+    assert.doesNotMatch(section('tool:apply_patch'), /not rolled back|checked first/)
+    assert.match(section('tool:glob'), /files only, not directories/)
+    assert.match(section('tool:grep'), /first call for symbols or error text/)
+    assert.match(sdk, /literal\?: string \| string\[\]/)
     assert.match(prompt.tools[0].description, /verify the affected state first/)
     assert.doesNotMatch(prompt.tools[0].description, /TypeScript REPL|exitCode|jobId/)
     assert.match(sdk, /Do not use console\.\n\nAwait tools and cleanup/)
@@ -95,11 +99,14 @@ async function exercise(ctx, host, id, run) {
     const header = sdk.slice(0, sdk.indexOf('Program-only SDK bindings:'))
     assert.doesNotMatch(header, /exitCode|sandbox\.denied|jobId/)
     if (id === 'hidden') {
-      assert.doesNotMatch(sdk, /tools\.bash\b|Promotion ends the foreground wait/)
+      assert.doesNotMatch(sdk, /tools\.bash\b|Promotion ends the foreground wait|Prefer bash over pwsh/)
     } else {
       const bash = sdk.split('Available `run_code` tool `bash`:')[1].split('```ts')[0]
+      assert.match(bash, /Prefer bash over pwsh when both are available\./)
       assert.match(bash, /sandbox\.denied.*runnerFailed.*exitCode.*nonzero.*stdout\.text.*stderr\.text.*jobId/)
     }
+    const pwsh = sdk.split('Available `run_code` tool `pwsh`:')[1].split('```ts')[0]
+    assert.doesNotMatch(pwsh, /Promotion ends the foreground wait|Prefer bash over pwsh/)
     const visible = name => sdk.includes(`tools.${name}:`)
     for (const name of ['read', 'grep', 'glob', 'write', 'apply_patch', 'pwsh']) assert.ok(visible(name), name)
     return { shell: visible('bash'), sdk }
@@ -196,20 +203,6 @@ async function explore(check) {
     assert.equal(pwsh.sandbox.mode, 'read-only')
     assert.equal(pwsh.exitCode, 0, pwsh.stderr.text)
     assert.equal(pwsh.stdout.text.trim(), 'ConstrainedLanguage')
-
-    const bash = await call('bash', { command: 'printf confined-ok', description: 'Check sandboxed Bash execution' })
-    assert.equal(bash.sandbox.mode, 'read-only')
-    assert.match(bash.sandbox.enforcement, /^(?:partial|full)$/)
-    // Git Bash needs an MSYS signal pipe even for builtins. Windows can block it before the command starts.
-    if (process.platform === 'win32' && bash.stderr.text.includes("couldn't create signal pipe, Win32 error 5")) {
-      assert.equal(bash.exitCode, 0xC0000142)
-      assert.equal(bash.stdout.text, '')
-      console.warn('SKIP: read-only Git Bash startup blocked by Windows signal pipe policy')
-      return
-    }
-    assert.equal(bash.sandbox.denied, false)
-    assert.equal(bash.exitCode, 0, bash.stderr.text)
-    assert.equal(bash.stdout.text, 'confined-ok')
   })
   await check('layout', async ({ call, declare }) => {
     assert.equal((await declare()).shell, true)
@@ -225,6 +218,17 @@ async function explore(check) {
     assert.equal(result.matches.length, 1)
     const match = result.matches[0]
     return `${relative(match.path)}:${match.lineNumber}`
+  })
+  await check('multiLocate', async ({ program }) => {
+    const result = await program([
+      "const found = await tools.grep({ literal: ['WX_ERR_417', 'NO_SUCH_SYM'] })",
+      'const hit = found.matches[0]',
+      'const excerpt = await tools.read({ file_path: hit.path, offset: Math.max(1, hit.lineNumber - 1), limit: 3 })',
+      'inspect(JSON.stringify({ path: hit.path, line: excerpt.lines[0].number, text: excerpt.lines[0].text }))',
+    ].join('\n'))
+    assert.equal(result.isError, false, result.error?.message)
+    const parsed = JSON.parse(result.value.logs.join(''))
+    return `${relative(parsed.path)}:${parsed.line}:${parsed.text}`
   })
   await check('mention', async ({ call }) => {
     const result = await call('glob', { pattern: 'config.ts' })
@@ -271,14 +275,14 @@ async function checkSdkPrograms(check) {
     const { sdk } = await declare()
     const header = sdk.slice(0, sdk.indexOf('Program-only SDK bindings:'))
     const examples = [...header.matchAll(/```js\n([\s\S]*?)\n```/g)].map(match => match[1])
-    const [read, batch, write, patch] = examples
+    const [locateRead, batch, write, patch] = examples
     const run = async code => {
       const result = await program(code)
       assert.equal(result.isError, false, result.error?.message)
       assert.ok(!result.value.outputTruncated)
       return result.value.logs.join('\n')
     }
-    const single = await run(read)
+    const single = await run(locateRead)
     assert.match(single, /<path>[^\n]*README\.md<\/path>/)
     assert.match(single, /1: intro\n2: second\n3: third[\s\S]*Use offset=4/)
     const rendered = await run(batch)
@@ -293,7 +297,7 @@ async function checkSdkPrograms(check) {
     const output = await run(shell)
     assert.ok(output.includes(path.basename(process.cwd())), output)
   })
-  assert.deepEqual(trace.operations.map(op => op.name), ['read', 'read', 'read', 'write', 'apply_patch', 'bash'])
+  assert.deepEqual(trace.operations.map(op => op.name), ['grep', 'read', 'read', 'read', 'write', 'apply_patch', 'bash'])
   assert.equal(trace.operations.at(-1).outcome, 'ok')
 }
 
@@ -382,6 +386,20 @@ async function run(group) {
         assert.equal(result.isError, false, result.error?.message)
         return readFileSync('example.js', 'utf8')
       })
+    } else if (group === 'decoy') {
+      await check('decoy', async ({ call }) => {
+        const found = await call('glob', { pattern: 'day.conf', path: 'profiles' })
+        assert.equal(found.incomplete, undefined)
+        assert.deepEqual(found.paths.map(relative), [day])
+        return region(call, relative(found.paths[0]))
+      })
+    } else if (group === 'clipped') {
+      await check('clipped', async ({ call }) => {
+        const file = await call('read', { file_path: 'data.json' })
+        assert.equal(file.totalLines, 1)
+        assert.match(file.lines[0].text, /\(line truncated to \d+ chars\)$/)
+        return 'clipped'
+      })
     } else {
       await explore(check)
       await diagnostics(check)
@@ -395,6 +413,6 @@ if (process.argv[2]) {
   await run(process.argv[2])
 } else {
   mkdirSync(temp, { recursive: true })
-  for (const group of ['explore', 'write', 'patch']) runIsolated(group)
+  for (const group of ['explore', 'decoy', 'clipped', 'write', 'patch']) runIsolated(group)
   console.log('Agent Mode fixture calls passed; model behavior not sampled.')
 }

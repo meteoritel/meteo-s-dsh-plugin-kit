@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { projectCommandBinding } from '../../components/tools/command-bindings.js'
+import { projectBinding } from '../../components/tools/ptc-registry.js'
 
 const string = { type: 'string' }
 const number = { type: 'number' }
@@ -35,6 +36,7 @@ test('Bash keeps host controls and distinguishes foreground results from job acc
     assert.equal(projected.output, original.output)
     assert.equal(projected.host, original.host)
     assert.match(projected.description, /Host guidance.*sandbox\.denied.*runnerFailed/)
+    assert.doesNotMatch(projected.description, /Prefer bash over pwsh/)
     assert.match(projected.description, /exitCode.*null.*nonzero.*not a tool exception/)
     assert.match(projected.description, /stdout\.text.*stderr\.text.*spillPath.*truncated/)
     assert.match(projected.description, /background or promoted.*jobId.*instead of rerunning/)
@@ -64,6 +66,34 @@ test('Job snapshots, consuming reads and cancellation requests describe distinct
   assert.equal(read.output, output.output)
   assert.equal(read.origin, output)
   assert.equal(read.execute, output.execute)
+})
+
+test('bash advertises preference only when pwsh is also visible, while pwsh keeps native prose', () => {
+  const variants = ['background', 'promoted'].map(kind => ({ properties: { kind: { const: kind }, jobId: string } }))
+  variants.push({ properties: { kind: { const: 'foreground' }, exitCode: number, stdout: {}, stderr: {}, sandbox: {} } })
+  const fields = {
+    command: string, description: string, workdir: string,
+    timeoutMs: { ...number, description: 'Host timeout policy.' },
+  }
+  const bash = definition('bash', fields, { oneOf: variants })
+  const pwsh = definition('pwsh', fields, { oneOf: variants })
+  const preferred = projectCommandBinding(bash, { preferBashOverPwsh: true })
+  assert.match(preferred.description, /Prefer bash over pwsh when both are available\./)
+  assert.equal(projectCommandBinding(pwsh, { preferBashOverPwsh: true }), pwsh)
+})
+
+test('projectBinding composes schema normalization with command binding projection in order', () => {
+  const variants = ['background', 'promoted'].map(kind => ({ properties: { kind: { const: kind }, jobId: string } }))
+  variants.push({ properties: { kind: { const: 'foreground' }, exitCode: number, stdout: {}, stderr: {}, sandbox: {} } })
+  const externalBash = definition('bash', {
+    command: { type: 'string', minLength: 1 },
+    timeoutMs: { ...number, description: 'Host timeout policy.' },
+  }, { oneOf: variants })
+  const projected = projectBinding(externalBash, { preferBashOverPwsh: true })
+  assert.equal(projected.parameters.properties.command.minLength, undefined)
+  assert.match(projected.description, /Prefer bash over pwsh when both are available\./)
+  assert.match(projected.description, /sandbox\.denied.*jobId/)
+  assert.equal(projected.origin.origin, externalBash)
 })
 
 test('unrelated and same-name bindings with different contracts are left alone', () => {

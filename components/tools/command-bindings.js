@@ -1,4 +1,4 @@
-function bashBinding(tool) {
+function bashBinding(tool, { preferBashOverPwsh = false } = {}) {
   const fields = tool.parameters.properties
   const variants = tool.output.schema.oneOf?.map(branch => branch.properties)
   const foreground = variants?.find(branch => branch?.kind?.const === 'foreground')
@@ -27,20 +27,22 @@ function bashBinding(tool) {
     }
   }
 
+  const preference = preferBashOverPwsh ? ' Prefer bash over pwsh when both are available.' : ''
   return {
     ...tool,
     origin: tool,
     parameters: { ...tool.parameters, properties },
-    description: tool.description + ' For foreground, check sandbox.denied (stop) and sandbox.runnerFailed (inspect environment) if present.'
+    description: tool.description + preference
+      + ' For foreground, check sandbox.denied (stop) and sandbox.runnerFailed (inspect environment) if present.'
       + ' Check timedOut, aborted, stopped and signal before exitCode: null is unknown; nonzero is a command result, not a tool exception.'
       + ' Check stdout.text and stderr.text; use spillPath if truncated and available.'
       + ' For background or promoted results, track jobId instead of rerunning. Promotion ends the foreground wait, not the command.',
   }
 }
 
-export function projectCommandBinding(tool) {
+export function projectCommandBinding(tool, options) {
   if (tool.name === 'bash') {
-    return bashBinding(tool)
+    return bashBinding(tool, options)
   }
   if (tool.name !== 'job_list' && tool.name !== 'job_output' && tool.name !== 'job_kill') {
     return tool

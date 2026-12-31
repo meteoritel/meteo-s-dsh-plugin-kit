@@ -168,4 +168,12 @@ test('only the literal or its exact native pattern identifies the requested sear
   assert.equal(selected({ pattern: 'a\\.b\\(' }), true)
   assert.equal(selected({ pattern: 'a.b(' }), false)
   assert.equal(selected({ literal: 'a.b(', pattern: 'other' }), false)
+
+  const multi = {
+    route: [{ name: 'grep', queries: [{ literal: ['a.b(', 'c.d('] }] }],
+    answer: 2,
+  }
+  const matched = args => assessCase(multi, trace(call('a', 'grep', args), result('a', { meta: { total: 2 } })), 2).selection
+  assert.equal(matched({ literal: ['a.b(', 'c.d('] }), true)
+  assert.equal(matched({ literal: ['c.d(', 'a.b('] }), false)
 })
