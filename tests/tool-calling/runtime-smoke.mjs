@@ -87,13 +87,18 @@ async function exercise(ctx, host, id, run) {
     assert.deepEqual(names, ['run_code'])
     assert.match(section('tools:ptc-only'), /run_code/)
     assert.match(sdk, /literal\?: string/)
-    assert.match(prompt.tools[0].description, /Do not use console\.\n\nAwait tools and cleanup/)
-    assert.match(prompt.tools[0].description, /\n\nUse await import\(\.\.\.\) for modules/)
+    assert.match(prompt.tools[0].description, /verify the affected state first/)
+    assert.doesNotMatch(prompt.tools[0].description, /TypeScript REPL|exitCode|jobId/)
+    assert.match(sdk, /Do not use console\.\n\nAwait tools and cleanup/)
+    assert.match(sdk, /\n\nUse await import\(\.\.\.\) for modules/)
     assert.ok(sdk.includes(`Positive integer from 1 to ${readLimit}; defaults to ${readLimit}.`))
+    const header = sdk.slice(0, sdk.indexOf('Program-only SDK bindings:'))
+    assert.doesNotMatch(header, /exitCode|sandbox\.denied|jobId/)
     if (id === 'hidden') {
-      assert.doesNotMatch(sdk, /tools\.bash\b|For foreground results/)
+      assert.doesNotMatch(sdk, /tools\.bash\b|Promotion ends the foreground wait/)
     } else {
-      assert.match(sdk, /For foreground results, check `exitCode`, `stdout` and `stderr`\. For background or promoted results, use `jobId`/)
+      const bash = sdk.split('Available `run_code` tool `bash`:')[1].split('```ts')[0]
+      assert.match(bash, /sandbox\.denied.*runnerFailed.*exitCode.*nonzero.*stdout\.text.*stderr\.text.*jobId/)
     }
     const visible = name => sdk.includes(`tools.${name}:`)
     for (const name of ['read', 'grep', 'glob', 'write', 'apply_patch', 'pwsh']) assert.ok(visible(name), name)

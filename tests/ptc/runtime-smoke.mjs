@@ -43,7 +43,7 @@ function checkExamples() {
   const render = bindings => {
     const tools = bindings.map(binding => ({ description: 'Tool arguments must be lossless JSON.', output: string, ...binding }))
     const sdk = ptc.renderToolsSdk(tools)
-    const projected = registry.projectSdkInstructions(sdk, tools.map(tool => ({ ...tool, output: { schema: tool.output } })))
+    const projected = registry.projectSdkInstructions(sdk, tools, '')
     assert.equal(declarations(projected), declarations(sdk))
     assert.match(projected, /Omit optional properties/)
     assert.match(projected, /body of an async TypeScript function/)
@@ -72,7 +72,8 @@ function checkExamples() {
   for (const anchor of ['Writing code for run_code', 'lossless JSON', 'line-numbered content', 'Program-only SDK bindings:']) {
     const drift = sdk.replace(anchor, 'changed')
     assert.notEqual(drift, sdk)
-    assert.equal(registry.projectSdkInstructions(drift, []), drift)
+    assert.equal(registry.projectSdkInstructions(drift, [], ''), drift)
+    assert.equal(registry.projectSdkInstructions(drift, [], 'Provider rules.'), `Provider rules.\n\n${drift}`)
   }
 }
 
@@ -82,10 +83,10 @@ async function checkVisibility() {
   const step = ToolStep.capture(tools, agent)
   const before = await declaration(agent, step)
   assert.match(before.sdk, /Promise\.all\(\[[\s\S]*?tools\.read\(/)
-  const release = tools.restrict({ deny: ['read', 'write', 'apply_patch'] })
+  const release = tools.restrict({ deny: ['read', 'write', 'apply_patch', 'glob'] })
   assert.deepEqual(await declaration(agent, step), before)
   const hidden = await declaration(agent)
-  assert.doesNotMatch(hidden.sdk, /tools\.(?:read|write|apply_patch)\b/)
+  assert.doesNotMatch(hidden.sdk, /tools\.(?:read|write|apply_patch|glob)\b|affectedPaths|totalLines|all collected paths/)
   release()
   assert.deepEqual(await declaration(agent), before)
 }
@@ -227,11 +228,24 @@ try {
   assert.deepEqual(ctx.tools.getAll().map(tool => tool.name), ['run_code'])
   const restricted = await declaration(other)
   assert.deepEqual(restricted.entry, { ...native.entry, description: restricted.entry.description })
-  const sentences = text => text.split(/(?<=\.)\s+/).sort()
-  assert.deepEqual(sentences(restricted.entry.description), sentences(native.entry.description))
-  assert.match(restricted.entry.description, /Do not use console\.\n\nAwait tools and cleanup/)
-  assert.match(restricted.entry.description, /\n\nModule loading \(import, require, and module\)/)
+  assert.match(restricted.entry.description, /Program completion does not imply every call succeeded/)
+  assert.match(restricted.entry.description, /verify the affected state first/)
+  assert.doesNotMatch(restricted.entry.description, /TypeScript REPL|inspect\(|Promise\.all|exitCode|jobId|apply_patch/)
+  assert.match(restricted.sdk, /Do not use console\.\n\nAwait tools and cleanup/)
+  assert.match(restricted.sdk, /\n\nModule loading \(import, require, and module\)/)
+  assert.doesNotMatch(restricted.sdk, /Approved sandbox escalations/)
+  const instructions = ctx.get('ptcRuntime').executionInstructions.split(/(?<=\.) /)
+  for (const sentence of instructions) {
+    assert.ok(restricted.sdk.includes(sentence) || restricted.entry.description.includes(sentence), sentence)
+  }
   assert.equal(declarations(restricted.sdk), declarations(native.sdk))
+  assert.match(restricted.sdk, /snapshotted before dispatch/)
+  assert.match(restricted.sdk, /6-byte cap/)
+  assert.match(restricted.sdk, /Merge overlapping hunks/)
+  assert.match(restricted.sdk, /operations\[\]\.status[\s\S]*both ends of a move/)
+  assert.ok(restricted.sdk.includes('String.raw`\\.(copy|clone)\\(`'))
+  assert.match(restricted.sdk, /all collected paths[\s\S]*keeps the first paths/)
+  assert.match(restricted.sdk, /all collected hits; incomplete/)
   assert.match(restricted.sdk, /Omit optional properties/)
   assert.match(restricted.sdk, /ToolCallError[\s\S]*toolName[\s\S]*message/)
   assert.doesNotMatch(restricted.sdk, /inspect\(await tools\.read/)

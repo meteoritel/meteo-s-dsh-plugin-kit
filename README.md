@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 处理中会话 | 显示仍在工作或带未读绿点的会话，点击标题打开对应会话。 | `dsh-meteo-plugin-kit/running-sessions` |
 | Coreutils Bash 终端 | 解析 Git Bash、MSYS2 与 Microsoft Coreutils，提供一次性沙箱执行器和持久终端后端，并把 Bash 能力注入智能体模式；官方 PowerShell 保持可用。 | `dsh-meteo-plugin-kit/bash/executor`、`dsh-meteo-plugin-kit/bash/terminal` |
-| 智能体工具增强 | 按会话权限调整 `run_code` 声明，归一化外部工具参数，提供分步示例、读取范围说明和字面量搜索。 | `dsh-meteo-plugin-kit/ptc/registry`、`dsh-meteo-plugin-kit/ptc/fs`、`dsh-meteo-plugin-kit/ptc/search` |
+| 智能体工具增强 | 按会话权限调整 `run_code` 声明，归一化外部工具参数，按当步可用工具生成 SDK 示例和结果说明，支持字面量搜索。 | `dsh-meteo-plugin-kit/ptc/registry`、`dsh-meteo-plugin-kit/ptc/fs`、`dsh-meteo-plugin-kit/ptc/search` |
 | 人格提示词 | 管理人格文件、会话开关、命令、系统提示词覆盖与模型菜单面板。 | `dsh-meteo-plugin-kit/persona` |
 | 计划文件审阅 | 把会话计划保存为 Host 上可反复编辑的 Markdown 文件，提供会话尾部计划卡片、右侧审阅 Tab、段评和固定批准版本执行。 | `dsh-meteo-plugin-kit/plan`、`dsh-meteo-plugin-kit/plan/api` |
 
@@ -171,7 +171,7 @@ Microsoft Coreutils 提供 `ls`、`cat`、`grep`、`find` 等原生 Windows 工�
 
 智能体模式下，只有 `run_code` 可直接调用，`code` 和 `description` 必填。`@deepseek-ai/dsh-tool-registry-ptc` 提供程序内工具 SDK、恢复提醒和嵌套调用权限检查。
 
-注册表按 `sandboxPolicy.resolve({ session })` 返回的有效文件权限选择声明。切换权限后，下一步按新权限生成声明，同一预设的其他会话不受影响。只读（`read-only`）和工作区可写（`workspace-write`）保留原始权限字段与提权提示，即使审批已关闭。PTC 在这些会话中也会重排 Node 执行说明。没有会话或策略服务时，根入口沿用原定义。
+注册表按 `sandboxPolicy.resolve({ session })` 返回的有效文件权限选择声明。切换权限后，下一步按新权限生成声明，同一预设的其他会话不受影响。只读（`read-only`）和工作区可写（`workspace-write`）保留原始权限字段与提权提示，即使审批已关闭。没有会话或策略服务时，根入口沿用原定义。
 
 裁剪只改变模型看到的声明，不改写调用参数。模型若仍提交未声明的字段，DSH 会按原有规则校验、审批和执行，仍可能拒绝参数配对错误或理由为空的调用。
 
@@ -179,7 +179,9 @@ Microsoft Coreutils 提供 `ls`、`cat`、`grep`、`find` 等原生 Windows 工�
 
 ### 在 run_code 中调用工具
 
-`code` 是程序字符串，`description` 是非空摘要。Node `scoped-repl` 的说明将语法、输出和清理放在前面，再说明文本构造、跨调用状态、环境与恢复。使用顶层 `await`，通过 `inspect` 展示结果。SDK 只为当步可见、参数兼容的工具生成示例。未设置的可选字段直接省略，显式传入 `undefined` 不符合无损 JSON 要求。
+`code` 是程序字符串，`description` 是非空摘要。根描述说明程序生命周期、结果检查和失败恢复。程序正常结束时，仍要逐项检查工具结果。失败阶段、工具是否启动或变更情况不明时，先核对受影响的状态，只修正出错的步骤。
+
+SDK 前言说明 Node `scoped-repl` 的 TypeScript 语法、跨调用状态和环境限制。使用顶层 `await`，通过 `inspect` 展示结果。示例只使用当步可见、参数兼容的工具。分派前会对参数做无损 JSON 快照，未设置的可选字段直接省略，显式传入 `undefined` 会在工具启动前被拒绝。
 
 独立只读调用可以并发；有依赖或会改变状态的操作按顺序等待。逐项展示原始结果可保留路径、行号和续读提示：
 
@@ -191,9 +193,11 @@ const results = await Promise.all([
 inspect(...results)
 ```
 
-`dsh-meteo-plugin-kit/ptc/fs` 只调整 `read` 的参数说明。`offset` 和 `limit` 均为正整数，`offset` 默认从第 1 行开始，`limit` 的默认值和上限均为宿主配置的 `readLimit`。字节上限可能提前截断输出，续读时使用返回的 `offset` 提示或最后一行行号加一。
+`read` 的 `offset` 和 `limit` 均为正整数。`offset` 默认从第 1 行开始，`limit` 的默认值和上限均为宿主配置的 `readLimit`。字节上限可能缩短窗口，长行也可能被截短。若最后返回的行号小于 `totalLines`，下一次从该行号加一开始。
 
-写入正文或补丁时，先用逐行字符串数组 `.join('\n')` 构造 `content` 或 `input`，再传给工具。工具调用失败会抛出 `ToolCallError`；Bash 命令非零退出则需检查 `foreground` 结果的 `exitCode`、`stdout` 和 `stderr`。`background` 和 `promoted` 结果通过 `jobId` 跟进。
+写入正文或补丁时，用逐行字符串数组 `.join('\n')` 构造 `content` 或 `input`。`apply_patch` 预检拒绝时文件不变；进入提交后，即使工具正常返回也可能只完成部分操作。检查 `cancelled`、`operations[].status` 和 `changes`，保留已完成的变更。移动失败时核对源和目标。
+
+工具调用失败会抛出 `ToolCallError`。Bash 前台命令非零退出仍可正常返回：先检查 `sandbox`、超时和中断信息，再看 `exitCode`、`stdout` 和 `stderr`。`background` 和 `promoted` 返回 `jobId`，用同一 ID 跟进。`job_output` 会消费输出，`job_list` 只读取状态。`stopping` 表示仍在停止中，`completed` 也可能对应非零退出码。
 
 ### grep 字面量搜索
 
@@ -206,7 +210,7 @@ await tools.grep({ pattern: String.raw`\.(copy|clone)\(`, path: 'src', include: 
 
 `literal` 接受不含换行符或 NUL 的非空字符串，保留首尾空格。`.`、`(`、`|` 等字符只匹配自身，`literal: 'a|b'` 搜的是整段 `a|b`。要匹配多个候选词，用正则或分别调用 `grep`。JavaScript 仍会先求值字符串，搜索反斜杠时可用 `` String.raw`C:\src` ``。
 
-`dsh-meteo-plugin-kit/ptc/search` 在 `@deepseek-ai/dsh-tool-fs-search` 注册工具时只扩展 `grep`。它把字面量转成已转义的 ripgrep 正则交给原执行器，原样转发 `pattern`，不猜测或重试错误的正则。`glob` 和其他预设的搜索工具不变。
+`dsh-meteo-plugin-kit/ptc/search` 将 `literal` 转义为 ripgrep 正则，原样转发 `pattern`。`grep.matches` 和 `glob.paths` 包含程序收到的全部已收集结果。直接 `inspect` 原结果显示限量预览，`incomplete` 则表示有部分内容未能搜索。
 
 ### 工具 schema 兼容
 
@@ -358,7 +362,7 @@ Bash 命令使用 Bash 语法及 Git Bash/MSYS2 的路径约定。Microsoft Core
 
 `package.json` 声明 `engines.dsh: ^0.4.1-alpha.1`，以 DSH Desktop `0.4.1-alpha.1` 的智能体模式为基线。Host 对等依赖版本见该清单。
 
-补丁替换 `preset-ptc` 的完整 `config`，保留上游排序、电脑操作（`tools.cua`）、Cordis 检查工具以及插件管理和市场的启用条件。升级 DSH 后运行 `npm run check:upstream` 比对内置预设，再运行 `npm run test:smoke` 验证宿主行为。`run_code` 只改写匹配的 Node 说明与 SDK 前言；无法识别的文案保持原样。
+补丁替换 `preset-ptc` 的完整 `config`，保留上游排序、电脑操作（`tools.cua`）、Cordis 检查工具以及插件管理和市场的启用条件。升级 DSH 后运行 `npm run check:upstream` 比对内置预设，再运行 `npm run test:smoke` 验证宿主行为。`run_code` 只拆分能识别的 Node 执行说明。SDK 前言格式不匹配时保留宿主原文。
 
 ## 开发
 
@@ -366,7 +370,7 @@ Bash 命令使用 Bash 语法及 Git Bash/MSYS2 的路径约定。Microsoft Core
 
 - `tests/bash/unit.test.mjs`、`tests/bash/runtime-smoke.mjs`、`tests/bash/pwsh-smoke.mjs` — Bash 运行时解析、参数行为、真实执行与原生 PowerShell 可用性。
 - `tests/tool-calling/runtime-smoke.mjs` — 在隔离工作区通过 `run_code` 检查双 Shell、文件读写、补丁、搜索、权限限制和错误处理。
-- `tests/ptc/schema.test.mjs`、`tests/ptc/grep.test.mjs` — `run_code` 声明的会话隔离、外部 JSON Schema 归一化、字面量转义、参数互斥与正则兼容。
+- `tests/ptc/schema.test.mjs`、`tests/ptc/grep.test.mjs`、`tests/ptc/command-bindings.test.mjs` — 声明的会话隔离、外部 JSON Schema 归一化、搜索参数和 Bash 与 Job 结果说明。
 - `tests/ptc/runtime-smoke.mjs` — 在 DSH Desktop 的 Bash 中执行 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs`。独立 Cordis 上下文使用内存会话对照原生声明和 SDK，验证权限切换、参数校验、无审批服务时的拒绝、主机参数、恢复提醒、嵌套守卫和实际 ripgrep 搜索，不修改 profile，也不连接远端主机。
 - `tests/shared/shared.test.mjs` — 薄共享内核路径、异步原子写与串行锁、统一 HTTP 端点鉴权/信封与客户端辅助原语。
 - `tests/persona/persona.test.mjs`、`tests/persona/client-store.test.mjs` — 人格文件解析、目录覆盖与热刷新、命令与投影折叠、Agent 作用域覆盖生命周期、owner 鉴权、插件装配与客户端状态管理。

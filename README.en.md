@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Running sessions | Lists active sessions and sessions with a green unread dot. Select a title to open the conversation. | `dsh-meteo-plugin-kit/running-sessions` |
 | Coreutils Bash terminal | Resolves Git Bash, MSYS2, and Microsoft Coreutils; provides a one-shot sandbox executor and a persistent terminal backend; injects Bash into Agent Mode while keeping official PowerShell available. | `dsh-meteo-plugin-kit/bash/executor`, `dsh-meteo-plugin-kit/bash/terminal` |
-| Agent Mode tools | Adapts `run_code` to session permissions, normalizes external tool parameters, and provides step-by-step examples, read limits and literal search. | `dsh-meteo-plugin-kit/ptc/registry`, `dsh-meteo-plugin-kit/ptc/fs`, `dsh-meteo-plugin-kit/ptc/search` |
+| Agent Mode tools | Adapts `run_code` to session permissions, normalizes external tool parameters, supports literal search, and adds examples and result guidance for visible SDK bindings. | `dsh-meteo-plugin-kit/ptc/registry`, `dsh-meteo-plugin-kit/ptc/fs`, `dsh-meteo-plugin-kit/ptc/search` |
 | Persona prompts | Manages persona files, session settings, commands, system prompt overrides, and the model-menu pane. | `dsh-meteo-plugin-kit/persona` |
 | Plan file review | Saves a session plan as an editable Markdown file on the Host, with a transcript plan card, a right-side review tab, comments, and execution of a fixed approved snapshot. | `dsh-meteo-plugin-kit/plan`, `dsh-meteo-plugin-kit/plan/api` |
 
@@ -171,7 +171,7 @@ With full access (`danger-full-access`), the declarations shown to the model omi
 
 In Agent Mode, `run_code` is the only directly callable entry. It requires `code` and `description`. `@deepseek-ai/dsh-tool-registry-ptc` provides the in-program SDK, recovery reminders, and permission checks for nested calls.
 
-The registry uses the effective file policy returned by `sandboxPolicy.resolve({ session })`. Permission changes take effect in the next step without affecting other sessions on the same preset. `read-only` and `workspace-write` retain the original permission fields and escalation guidance even when approvals are disabled. PTC also groups Node instructions in these sessions. Lookups without a session or policy service return the original root entry.
+The registry uses the effective file policy returned by `sandboxPolicy.resolve({ session })`. Permission changes take effect in the next step without affecting other sessions on the same preset. `read-only` and `workspace-write` retain the original permission fields and escalation guidance even when approvals are disabled. Lookups without a session or policy service return the original root entry.
 
 Only the model-facing declaration changes. The registry does not rewrite arguments. If the model still sends undeclared fields, DSH applies its original validation, approval, and execution rules and may reject an unpaired argument or a blank reason.
 
@@ -179,7 +179,9 @@ Only the model-facing declaration changes. The registry does not rewrite argumen
 
 ### Calling tools in run_code
 
-Supply `code` as a program string and `description` as a nonempty summary. The Node `scoped-repl` instructions put syntax, output and cleanup before text construction, retained state, environment and recovery. Use top-level `await` and display results with `inspect`. The SDK shows examples only for visible bindings with compatible parameters in the current step. Omit unset optional properties: explicit `undefined` is not lossless JSON.
+Supply `code` as a program string and `description` as a nonempty summary. The root description covers the program lifecycle, result checks and recovery. Check individual tool results even when the program completes. If the failure stage, tool start or changes are unclear, verify the affected state before correcting just the failed step.
+
+The SDK introduction covers TypeScript syntax, retained state and environment limits for Node `scoped-repl`. Use top-level `await` and show results with `inspect`. Examples use only visible bindings with compatible parameters in the current step. The runtime snapshots arguments as lossless JSON before dispatch. Omit unset optional fields: explicit `undefined` rejects the call before the tool starts.
 
 Independent reads can run concurrently. Await dependent calls and mutations in order. Inspect the original results individually to keep paths, line numbers and continuation hints:
 
@@ -191,9 +193,11 @@ const results = await Promise.all([
 inspect(...results)
 ```
 
-`dsh-meteo-plugin-kit/ptc/fs` changes only the parameter descriptions for `read`. Both `offset` and `limit` take positive integers. `offset` defaults to line 1. The configured `readLimit` is both the default and the maximum for `limit`. The byte cap may shorten a read. Continue at the suggested offset or one past the last line returned.
+`read` takes positive integers for `offset` and `limit`. `offset` defaults to line 1. The configured `readLimit` is both the default and the maximum for `limit`. The byte cap can shorten the window and long lines may be clipped. If the last line number returned is below `totalLines`, continue at that number plus one.
 
-For writes and patches, build `content` or `input` from an array of lines with `.join('\n')` before calling the tool. A failed tool call throws `ToolCallError`. For a Bash command that exits nonzero, check `exitCode`, `stdout` and `stderr` on the `foreground` result. Follow up on `background` and `promoted` results using `jobId`.
+For writes and patches, build `content` or `input` from an array of lines with `.join('\n')`. A failed `apply_patch` preflight leaves files unchanged. A partial commit can return normally. Check `cancelled`, `operations[].status` and `changes`. Keep completed changes and check both paths after a failed move.
+
+A failed tool call throws `ToolCallError`. A nonzero Bash exit can still return a `foreground` result. Check `sandbox`, timeout and interruption flags before `exitCode`, `stdout` and `stderr`. Track `background` and `promoted` results by `jobId`. `job_output` consumes output; `job_list` reads status only. A `stopping` job is still pending and a `completed` job may have exited nonzero.
 
 ### Literal text search with grep
 
@@ -206,7 +210,7 @@ await tools.grep({ pattern: String.raw`\.(copy|clone)\(`, path: 'src', include: 
 
 `literal` takes a non-empty string without line breaks or NUL and preserves surrounding spaces. Characters such as `.`, `(`, and `|` match themselves: `literal: 'a|b'` searches for the entire text `a|b`. For alternatives, use a regex or separate calls. JavaScript still evaluates the string first, so use a raw template such as `` String.raw`C:\src` `` for backslashes.
 
-`dsh-meteo-plugin-kit/ptc/search` extends only `grep` when `@deepseek-ai/dsh-tool-fs-search` registers its tools. It passes escaped literal text to the original ripgrep executor and forwards `pattern` unchanged, without guessing or retrying invalid regexes. `glob` and search tools in other presets are unchanged.
+`dsh-meteo-plugin-kit/ptc/search` escapes `literal` for ripgrep and forwards `pattern` unchanged. The program receives all collected hits in `grep` results (`matches`) and paths in `glob` results (`paths`). Direct `inspect` displays a bounded preview. The `incomplete` field flags gaps in search coverage.
 
 ### Tool schema compatibility
 
@@ -358,7 +362,7 @@ Bash commands use Bash syntax and Git Bash/MSYS2 path conventions. Microsoft Cor
 
 `package.json` declares `engines.dsh: ^0.4.1-alpha.1`. The baseline is Agent Mode in DSH Desktop `0.4.1-alpha.1`. See the manifest for Host peer dependency ranges.
 
-The patch replaces the entire `preset-ptc` configuration. It preserves the shipped order, computer use (`tools.cua`), Cordis inspection and the profile conditions on the plugin manager and market. After a DSH upgrade, run `npm run check:upstream` to compare the built-in preset and `npm run test:smoke` to verify Host behavior. `run_code` only edits recognized Node instructions and SDK introductions. Unrecognized text stays intact.
+The patch replaces the entire `preset-ptc` configuration. It preserves the shipped order, computer use (`tools.cua`), Cordis inspection and the profile conditions on the plugin manager and market. After a DSH upgrade, run `npm run check:upstream` to compare the built-in preset and `npm run test:smoke` to verify Host behavior. `run_code` splits only recognized Node execution instructions and retains the original SDK introduction if its format changes.
 
 ## Development
 
@@ -366,7 +370,7 @@ Implementations and tests are grouped by component. Run `npm test` and `npm pack
 
 - `tests/bash/unit.test.mjs`, `tests/bash/runtime-smoke.mjs`, `tests/bash/pwsh-smoke.mjs` — Bash runtime resolution, argument behavior, real execution, and native PowerShell availability.
 - `tests/tool-calling/runtime-smoke.mjs` — exercises both shells, file reads and writes, patching, search, restrictions and errors via `run_code` in an isolated workspace.
-- `tests/ptc/schema.test.mjs`, `tests/ptc/grep.test.mjs` — session isolation for `run_code` declarations, external JSON Schema normalization, literal escaping, mutually exclusive arguments, and regex compatibility.
+- `tests/ptc/schema.test.mjs`, `tests/ptc/grep.test.mjs`, `tests/ptc/command-bindings.test.mjs` — session isolation, external JSON Schema normalization, search arguments and Bash and Job result guidance.
 - `tests/ptc/runtime-smoke.mjs` — run `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" tests/ptc/runtime-smoke.mjs` in DSH Desktop Bash. An isolated Cordis context with in-memory sessions compares declarations and the SDK against native DSH. It tests permission changes, argument validation, denial without an approval service, the host parameter, recovery reminders, nested guards, and real ripgrep searches without modifying the profile or connecting to a remote host.
 - `tests/shared/shared.test.mjs` — shared paths, async atomic writes and keyed locks, unified HTTP auth/envelope, and client helpers.
 - `tests/persona/persona.test.mjs`, `tests/persona/client-store.test.mjs` — persona parsing, directory override and hot reload, command and projection folding, Agent-scoped override lifecycle, owner auth, plugin wiring, and client store state.

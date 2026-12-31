@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { withSessionPermissions } from '../../components/tools/run-code.js'
+import { runCodeGuidance, withSessionPermissions } from '../../components/tools/run-code.js'
 import { normalizeJsonSchema } from '../../components/tools/schema.js'
 
 test('run_code selects stable declarations by session without mutating the shared entry', () => {
@@ -54,15 +54,19 @@ test('run_code reads the current instructions lazily and leaves unknown or ambig
   const cleanup = 'Await tools and cleanup before the program ends; unfinished tools reject.'
   const text = [syntax, strings, state, modules, recovery, cleanup].join(' ')
   runtime.executionInstructions = text
-  assert.deepEqual(guided.description.split('\n\n'), [
-    `Run. ${syntax}`, cleanup, strings, state, modules, `${recovery} Keep host policy.`,
-  ])
+  assert.equal(guided.description, `Run. ${recovery} Keep host policy.`)
+  assert.deepEqual(runCodeGuidance(entry.description, runtime), {
+    description: guided.description,
+    sdk: [syntax, cleanup, strings, state, modules].join('\n\n'),
+  })
   runtime.programFormat = 'function-body'
   assert.equal(guided.description, entry.description)
+  assert.equal(runCodeGuidance(entry.description, runtime).sdk, '')
   runtime.programFormat = 'scoped-repl'
   for (const changed of [text.replace('strict mode', 'a new mode'), `${text} ${text}`, 'New runtime.']) {
     runtime.executionInstructions = changed
     assert.equal(guided.description, entry.description)
+    assert.equal(runCodeGuidance(entry.description, runtime).sdk, '')
   }
 })
 

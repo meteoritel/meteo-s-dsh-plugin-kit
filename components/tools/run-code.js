@@ -1,13 +1,18 @@
 import { withoutEscalation } from './permissions.js'
 
-function groupedDescription(description, runtime) {
-  if (runtime?.programFormat !== 'scoped-repl') return description
-  const text = runtime.executionInstructions
-  if (!text.startsWith('The program contains TypeScript REPL statements; ')) return description
-  const start = description.indexOf(text)
-  if (start < 0 || start !== description.lastIndexOf(text)) return description
+export function runCodeGuidance(description, runtime) {
+  const original = { description, sdk: '' }
+  if (runtime?.programFormat !== 'scoped-repl') {
+    return original
+  }
 
-  // Move intact runtime paragraphs so the host keeps control of environment and escalation wording.
+  const text = runtime.executionInstructions
+  const start = description.indexOf(text)
+  if (!text.startsWith('The program contains TypeScript REPL statements; ') || start < 0 || start !== description.lastIndexOf(text)) {
+    return original
+  }
+
+  // Keep policy and recovery on the root; move intact provider instructions, including its Node API restrictions.
   const sections = [
     'Use the raw form of a template literal only for short text',
     'The program runs in strict mode:',
@@ -20,13 +25,18 @@ function groupedDescription(description, runtime) {
   let from = 0
   for (const section of sections) {
     const at = text.indexOf(section)
-    if (at <= from || at !== text.lastIndexOf(section) || text.slice(at - 2, at) !== '. ') return description
+    if (at <= from || at !== text.lastIndexOf(section) || text.slice(at - 2, at) !== '. ') {
+      return original
+    }
     paragraphs.push(text.slice(from, at - 1))
     from = at
   }
+
   const [syntax, strings, state, environment, recovery] = paragraphs
-  const grouped = [syntax, text.slice(from), strings, state, environment, recovery].join('\n\n')
-  return description.slice(0, start) + grouped + description.slice(start + text.length)
+  return {
+    description: description.slice(0, start) + recovery + description.slice(start + text.length),
+    sdk: [syntax, text.slice(from), strings, state, environment].join('\n\n'),
+  }
 }
 
 export function withSessionPermissions(ctx) {
@@ -43,7 +53,7 @@ export function withSessionPermissions(ctx) {
         ...Object.getOwnPropertyDescriptors({
           origin: entry,
           get description() {
-            return groupedDescription(entry.description, ctx.get('ptcRuntime'))
+            return runCodeGuidance(entry.description, ctx.get('ptcRuntime')).description
           },
         }),
       })

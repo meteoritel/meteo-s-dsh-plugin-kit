@@ -10,9 +10,20 @@ export function apply(ctx, config) {
   const searchContext = ctx.extend({
     tools: {
       register(tool) {
-        if (tool.name !== 'grep') return ctx.tools.register(tool)
-        const grep = withLiteralGrep(tool, { maxMatches: config.grepMaxMatches, ToolArgsError })
-        return ctx.tools.register(grep)
+        if (tool.name === 'grep') {
+          return ctx.tools.register(withLiteralGrep(tool, { maxMatches: config.grepMaxMatches, ToolArgsError }))
+        }
+        if (tool.name === 'glob') {
+          const preview = config.sampleOverCapGlobResults
+            ? 'samples across top-level entries' : 'keeps the first paths'
+          return ctx.tools.register({
+            ...tool,
+            origin: tool,
+            description: 'Find files, not directories, including hidden and ignored files. paths contains all collected paths in modification-time order; incomplete flags gaps in search coverage.'
+              + ` Direct inspection previews up to ${config.globMaxResults} paths; above that it ${preview}. Invalid globs reject; narrow the search on raw output overflow.`,
+          })
+        }
+        return ctx.tools.register(tool)
       },
     },
   })

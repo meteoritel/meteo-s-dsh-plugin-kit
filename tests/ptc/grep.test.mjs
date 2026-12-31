@@ -23,12 +23,16 @@ const grep = withLiteralGrep(original, options)
 test('grep advertises both modes and preserves the native tool contract', () => {
   assert.equal(grep.origin, original)
   assert.match(grep.description, /exactly one of literal or pattern/)
-  assert.match(grep.description, /up to 50 numbered matches/)
+  assert.match(grep.description, /all collected hits; incomplete/)
+  assert.match(grep.description, /previews up to 50 numbered matches/)
+  assert.ok(grep.parameters.properties.pattern.description.includes('String.raw`\\.(copy|clone)\\(`'))
+  assert.equal(grep.parameters.properties.pattern.type, original.parameters.properties.pattern.type)
+  assert.equal(original.parameters.properties.pattern.description, undefined)
   assert.equal(grep.parameters.properties.literal.type, 'string')
   assert.deepEqual(grep.parameters.required, [])
   assert.deepEqual(original.parameters.required, ['pattern'])
   assert.ok(!Object.hasOwn(original.parameters.properties, 'literal'))
-  for (const key of ['pattern', 'path', 'include']) {
+  for (const key of ['path', 'include']) {
     assert.equal(grep.parameters.properties[key], original.parameters.properties[key])
   }
   for (const key of ['output', 'host', 'timeoutMs', 'isConcurrencySafe']) {
