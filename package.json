@@ -1,7 +1,7 @@
 {
   "name": "dsh-meteo-plugin-kit",
   "version": "2.2.0",
-  "private": false,
+  "private": true,
   "description": "Adds running session shortcuts, Coreutils Bash, run_code enhancements, persona prompts and plan reviews to DeepSeek Harness.",
   "license": "MIT",
   "repository": {
@@ -71,7 +71,6 @@
     "build": "node scripts/build.mjs",
     "build:patch": "node scripts/build-patch.mjs",
     "build:client": "node scripts/build-client.mjs",
-    "prepack": "npm run build",
     "pretest": "npm run build",
     "test": "node scripts/run-tests.mjs",
     "test:smoke": "node scripts/run-smoke.mjs",

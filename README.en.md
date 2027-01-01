@@ -27,7 +27,7 @@ dsh-meteo-plugin-kit/
 │   ├── running-sessions/        sidebar shortcuts, component switch, and locales
 │   ├── bash/                    executor, terminal backend, runtime resolution, and display text
 │   ├── tools/                   Agent Mode tool registry, session permissions, schema normalization, read and search adapters
-│   ├── persona/                 Host, shared protocol, modular client panel/editor, locales, and built-in persona
+│   ├── persona/                 Host, shared protocol, modular client panel/editor, locales, and built-in personas
 │   └── plan/                    plan storage, Cordis action bridge, session projection, action endpoint, and review UI
 ├── tests/                       component, shared-kernel, assembly-contract, and DSH host smoke tests
 ├── locale/                      plugin library display title and description
@@ -56,7 +56,7 @@ Toggle **Running sessions** (`meteo-running-sessions`) under **Plugins → meteo
 
 ### Switch plan review behavior
 
-`meteo-plan` mounts with `mode: enhanced` in `preset-ptc` by default. To use built-in review, set `patch.mode` to `native` on the `plan` component in [kit.manifest.mjs](kit.manifest.mjs) and run `npm run build`. The `planning` group in the generated [cordis.patch.yml](cordis.patch.yml) contains this entry:
+`meteo-plan` mounts with `mode: enhanced` in `preset-ptc` by default. To use built-in review, set `patch.mode` to `native` on the `plan` component in [kit.manifest.mjs](kit.manifest.mjs) and run `npm run build`. The `planning` group in the generated `cordis.patch.yml` contains this entry:
 
 ```yaml
 - id: meteo-plan
@@ -237,7 +237,7 @@ For MCP tools, `@deepseek-ai/dsh-mcp-client` already filters `outputSchema` thro
 
 ### Usage
 
-- Open the model selection menu in the root session's composer and choose **Persona prompt** to toggle or select a persona. New sessions start enabled and automatically use the effective `default` document, bundled at `components/persona/personas/default.md`. Session events retain explicit selections, so turning the switch off and back on restores the previous choice.
+- Open the model selection menu in the root session's composer and choose **Persona prompt** to toggle or select a persona. New sessions start enabled and automatically use the effective `default` document, bundled at `components/persona/personas/default.md`; a concise English preset `default-en` (`components/persona/personas/default-en.md`) is also bundled and selectable from the menu or command. Session events retain explicit selections, so turning the switch off and back on restores the previous choice.
 - Local subagents in the same tree share the root session's switch and persona ID. This includes spawned, forked, and nested subagents. Newly created or resumed subagents use the root's current selection, regardless of their own history. Ordinary session forks remain independent. External execution backends do not participate.
 - Each agent's own preset determines whether it can use the override. Changes take effect when that agent next assembles its prompt, without interrupting generation. An already assembled step and its retries keep the previous text. Turning the switch off restores each preset's original `persona.prefix`.
 - The first row of the pane is **Edit persona document**. It opens a centered modal Markdown editor in the root overlay instead of inside the temporary model-menu pane. Clicking outside the menu can close the menu without closing the editor or losing the draft. A fixed **Document being edited** selector below the header lets you switch between any bundled, imported, or user document in the current library to view, modify, or delete it, and remains visible while the body scrolls. Switching changes only the file being edited, not the session's effective persona. The editor has only document name, display title, description, and body fields, without previews or template syntax. The body is edited in a spacious scrollable form while Save and Delete stay fixed at the bottom. The editor does not autosave or preserve drafts across a page reload.
@@ -298,30 +298,15 @@ The route is registered only in Host compositions with `webServer` and is dispos
 
 ## Installation
 
-**Before installing from source**, use Node.js 24 and npm in the repository root:
-
-```bash
-npm ci --ignore-scripts --legacy-peer-deps
-npm run build
-```
-
-Check that `dist/client.js` exists. Prefer a built local directory or a distribution that includes the artifact. Rebuild after changing Client code or UI strings. A packaged distribution needs no build at install time.
-
-The bundle declares `dsh.bundle.patch` in `package.json`. Choose an installation entry point:
+Choose a version on [GitHub Releases](https://github.com/fqscfqj/dsh-meteo-plugin-kit/releases). Use the download URL of `dsh-meteo-plugin-kit-<version>.tgz` or the absolute path to the downloaded file. This package includes the built Client and DSH patch. GitHub’s automatic Source code archives contain only the source.
 
 - **Desktop app / Web UI**: sidebar **Plugins** → install, entering an install spec.
 - **Agent tool**: call `plugin_manager` with `install_bundle`.
 - **CLI**: `dsh plugin add <spec>`, or `dsh plugin --profile <name> add <spec>` for a specific profile.
 
-| Form | Example |
-| --- | --- |
-| Local directory (absolute path) | `D:\github\dsh-meteo-plugin-kit` |
-| GitHub repository | `github:fqscfqj/dsh-meteo-plugin-kit` |
-| Git URL | `git+https://github.com/fqscfqj/dsh-meteo-plugin-kit.git` |
-
 Installation affects the entire profile. Enhanced review is on by default. `plugin_manager` operations require `danger-full-access` or per-call approval. Do not enable this bundle alongside an older copy under a different name; it would register components twice.
 
-A local directory uses pnpm `link:`. GitHub and Git URL installs are copies. DSH supplies the host peers. Check the plugin manager's application result and warnings and follow its instructions. Adding an already installed spec again does not apply updates. Changes to a linked patch require DSH to recompose the configuration. In a new session with the target preset, check the plan file card, review tab, and persona menu.
+DSH supplies the host peers. Check the plugin manager's application result and warnings and follow its instructions. Adding an already installed spec again does not apply updates. In a new session with the target preset, check the plan file card, review tab, and persona menu.
 
 Verify Bash in a session that offers it:
 
@@ -348,12 +333,10 @@ When resolution fails, the executor reports the checked `bash.exe` candidates, C
 2. Confirm the Coreutils command directory contains `ls.exe`, `cat.exe`, `grep.exe`, and `find.exe`.
 3. Set `bashPath`, `coreutilsPath`, or `coreutilsBinPath` explicitly on the Bash executor or terminal row.
 
-Self-checks (Node.js required):
+Choose local checks as needed:
 
 ```bash
-npm run build                    # generate cordis.patch.yml and build dist/client.js
-npm test                         # auto-discover and run component, shared-kernel, and assembly tests
-npm pack --dry-run               # check the Client artifact, Host modules, patch, and locales
+npm test                         # build and run component, shared-kernel, and assembly tests
 npm run test:runtime             # runtime resolution and real Bash / Coreutils execution
 npm run test:pwsh                # native PowerShell availability smoke test
 npm run test:smoke               # run all DSH Desktop host smoke suites
@@ -373,7 +356,17 @@ The patch replaces the entire `preset-ptc` configuration. It preserves the shipp
 
 ## Development
 
-Implementations and tests are grouped by component. Run `npm test` and `npm pack --dry-run` sequentially because both rebuild the same Client artifact. The patch test checks preset mounts against the shipping defaults.
+With Node.js 24, run `npm ci --ignore-scripts` in the repository root. For local installation only, run `npm run build`. For unit tests, run `npm test` instead; it builds first. If the outputs are already up to date, `node scripts/run-tests.mjs` runs only the tests.
+
+For local installation, pass the absolute path of the built repository to DSH, which uses pnpm `link:`. Changes to the linked patch require DSH to recompose the configuration. The generated `dist/client.js` and `cordis.patch.yml` stay out of Git.
+
+### Releases
+
+Push a `v<version>` tag matching the package version. GitHub Actions builds once from the tagged source, runs `npm pack`, and uploads only the `.tgz` package to GitHub Releases. Run tests locally. No local packaging step is required.
+
+### Tests and diagnostics
+
+Implementations and tests are grouped by component. The patch test checks preset mounts against the shipping defaults.
 
 - `tests/bash/unit.test.mjs`, `tests/bash/runtime-smoke.mjs`, `tests/bash/pwsh-smoke.mjs` — Bash runtime resolution, argument behavior, real execution, and native PowerShell availability.
 - `tests/tool-calling/runtime-smoke.mjs` — exercises both shells, file reads and writes, patching, search, restrictions and errors via `run_code` in an isolated workspace.

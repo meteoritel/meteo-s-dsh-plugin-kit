@@ -56,7 +56,7 @@ DSH 从裸包名挂载的活动行发现 Client 产物。包根入口 `client/an
 
 ### 切换计划审阅方式
 
-`meteo-plan` 默认在 `preset-ptc` 中以 `mode: enhanced` 挂载。要改用 DSH 内置审阅，请在 [kit.manifest.mjs](kit.manifest.mjs) 的 `plan` 组件中将 `patch.mode` 改为 `native`，然后执行 `npm run build`。生成的 [cordis.patch.yml](cordis.patch.yml) 在 `planning` 组中包含如下条目：
+`meteo-plan` 默认在 `preset-ptc` 中以 `mode: enhanced` 挂载。要改用 DSH 内置审阅，请在 [kit.manifest.mjs](kit.manifest.mjs) 的 `plan` 组件中将 `patch.mode` 改为 `native`，然后执行 `npm run build`。生成的 `cordis.patch.yml` 在 `planning` 组中包含如下条目：
 
 ```yaml
 - id: meteo-plan
@@ -237,7 +237,7 @@ MCP 工具的 `outputSchema` 在工具定义到达插件之前已由 `@deepseek-
 
 ### 使用方式
 
-- 在主会话的输入框中打开模型选择菜单，点击「人格提示词」即可开关或切换人格。新会话默认开启，自动使用当前生效的 `default` 文档，包内正文位于 `components/persona/personas/default.md`。显式选择的 ID 随会话事件保留，关闭再开启会恢复原来的选择。
+- 在主会话的输入框中打开模型选择菜单，点击「人格提示词」即可开关或切换人格。新会话默认开启，自动使用当前生效的 `default` 文档，包内正文位于 `components/persona/personas/default.md`；包内同时提供英文内置预设 `default-en`（`components/persona/personas/default-en.md`），可在菜单或命令中切换。显式选择的 ID 随会话事件保留，关闭再开启会恢复原来的选择。
 - 同一棵代理树中的本地子代理（包括 `spawn`、`fork` 和多级子代理）共享根会话的开关和人格 ID。新建或恢复的子代理直接使用根会话的当前选择，不沿用自己的旧选择。普通会话分叉独立，外部执行后端不参与同步。
 - 每个代理按自己的预设决定是否注入。切换从各代理下一次组装提示词时生效，不中断生成，已组装的步骤及其重试仍使用原文。关闭后恢复各预设原本的 `persona.prefix`。
 - 面板第一行是「编辑人格文档」入口。点击后在根级覆盖层打开居中的模态 Markdown 编辑器，不依附于模型菜单的临时面板；点击菜单外可以关闭菜单，但不会关闭编辑弹窗或丢失草稿。编辑器头部下方固定显示「当前编辑文档」选择器，可直接在当前人格库的内置、导入和用户文档之间切换查看、修改或删除，正文滚动时选择器仍保持可见。切换只改变正在编辑的文件，不改变当前会话的生效人格。编辑器只包含文档名、展示标题、展示介绍和正文四个字段，不提供预览或模板语法。正文在宽裕的可滚动表单区中编辑，保存与删除固定在底部；不自动保存，也不跨页面刷新保留草稿。
@@ -298,30 +298,15 @@ Host 操作边界提供 `listPersonas()`、`readDocument(id)`、`saveDocument(dr
 
 ## 安装
 
-**从源码安装前**，使用 Node.js 24 和 npm，在仓库根目录执行：
-
-```bash
-npm ci --ignore-scripts --legacy-peer-deps
-npm run build
-```
-
-确认 `dist/client.js` 已生成。推荐使用已构建的本地目录或包含该产物的发行包。修改 Client 源码或界面文案后要重新构建。已打包的发行物无需在安装时构建。
-
-本包通过 `package.json` 的 `dsh.bundle.patch` 声明补丁，可选择以下安装入口：
+在 [GitHub Releases](https://github.com/fqscfqj/dsh-meteo-plugin-kit/releases) 选择版本，复制 `dsh-meteo-plugin-kit-<版本>.tgz` 附件的下载链接，或下载后使用本地绝对路径。安装包包含构建好的 Client 和 DSH 补丁。GitHub 自动生成的 Source code 归档仅含源码。
 
 - **桌面版 / Web 界面**：侧栏「插件」页 → 安装，填入安装 spec。
 - **Agent 工具**：调用 `plugin_manager` 的 `install_bundle`。
 - **CLI**：`dsh plugin add <spec>`；指定 profile 使用 `dsh plugin --profile <name> add <spec>`。
 
-| 形式 | 示例 |
-| --- | --- |
-| 本地目录（绝对路径） | `D:\github\dsh-meteo-plugin-kit` |
-| GitHub 仓库 | `github:fqscfqj/dsh-meteo-plugin-kit` |
-| Git URL | `git+https://github.com/fqscfqj/dsh-meteo-plugin-kit.git` |
-
 安装作用于整个 profile，增强审阅默认开启。`plugin_manager` 操作需要 `danger-full-access` 权限或当次审批。不要同时启用旧包和本包，以免重复挂载。
 
-本地目录通过 pnpm `link:` 接入，GitHub 或 Git URL 使用复制安装。DSH 提供宿主 peer。请查看插件管理器的应用结果与警告，按提示完成生效步骤；已有安装重复添加同一来源不等于应用更新。本地链接的补丁改变后，需让 DSH 重新组合配置。用新会话核对目标预设的计划文件卡片、审阅 Tab 和人格菜单。
+DSH 提供宿主 peer。请查看插件管理器的应用结果与警告，按提示完成生效步骤；重复添加同一来源不会应用更新。用新会话核对目标预设的计划文件卡片、审阅 Tab 和人格菜单。
 
 在提供 Bash 的会话中验证：
 
@@ -348,12 +333,10 @@ echo "$DSH_COREUTILS_BASH"; command -v ls; ls --version
 2. 确认 Coreutils 命令目录中存在 `ls.exe`、`cat.exe`、`grep.exe`、`find.exe`。
 3. 在 Bash 执行器或终端行中显式设置 `bashPath`、`coreutilsPath` 或 `coreutilsBinPath`。
 
-仓库提供 Node.js 自检命令：
+按需选择本机自检命令：
 
 ```bash
-npm run build                    # 生成 cordis.patch.yml 并构建 dist/client.js
-npm test                         # 自动发现并运行全部组件、共享内核与装配契约测试
-npm pack --dry-run               # 核对 Client 产物、Host 模块、补丁和双语资源
+npm test                         # 构建并运行组件、共享内核与装配契约测试
 npm run test:runtime             # 运行时解析与真实 Bash / Coreutils 执行
 npm run test:pwsh                # 原生 PowerShell 可用性自检
 npm run test:smoke               # 在 DSH Desktop 环境下运行全部宿主冒烟测试
@@ -373,7 +356,17 @@ Bash 命令使用 Bash 语法及 Git Bash/MSYS2 的路径约定。Microsoft Core
 
 ## 开发
 
-实现与测试按组件分组。`npm test` 和 `npm pack --dry-run` 会先构建同一个 Client 产物，请串行运行。补丁测试按发行默认配置检查预设挂载位置。
+使用 Node.js 24，在源码根目录执行 `npm ci --ignore-scripts`。仅需本地安装时运行 `npm run build`；需要单元测试时直接运行 `npm test`，它会先构建。已有最新产物时，可用 `node scripts/run-tests.mjs` 单独运行测试。
+
+本地安装使用构建后的仓库绝对路径，DSH 通过 pnpm `link:` 接入。补丁变更后需让 DSH 重新组合配置。`dist/client.js` 和 `cordis.patch.yml` 是生成物，不提交到 Git。
+
+### 发版
+
+推送与包版本对应的 `v<版本>` 标签后，GitHub Actions 从标签源码构建一次，用 `npm pack` 封包并将 `.tgz` 作为唯一安装附件发布到 GitHub Releases。测试在本机完成，发版无需本地预打包。
+
+### 测试与诊断
+
+实现与测试按组件分组。补丁测试按发行默认配置检查预设挂载位置。
 
 - `tests/bash/unit.test.mjs`、`tests/bash/runtime-smoke.mjs`、`tests/bash/pwsh-smoke.mjs` — Bash 运行时解析、参数行为、真实执行与原生 PowerShell 可用性。
 - `tests/tool-calling/runtime-smoke.mjs` — 在隔离工作区通过 `run_code` 检查双 Shell、文件读写、补丁、搜索、权限限制和错误处理。

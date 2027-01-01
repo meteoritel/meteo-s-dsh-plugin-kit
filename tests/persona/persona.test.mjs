@@ -732,3 +732,28 @@ test('headless activation injects the bundled default and can select user docume
   host.runCommand(agent, 'select custom')
   assert.deepEqual(host.prompts(agent), ['Headless persona'])
 })
+
+test('bundled English preset is listed and selectable without changing automatic default injection', async (t) => {
+  const { host } = createTreeFixture(t, { withWebServer: true })
+  const agent = host.addAgent('s1', 'ptc')
+  const bundledDefault = fs.readFileSync(new URL('../../components/persona/personas/default.md', import.meta.url), 'utf8')
+  const bundledEn = fs.readFileSync(new URL('../../components/persona/personas/default-en.md', import.meta.url), 'utf8')
+  const defaultDoc = parsePersonaMarkdown(bundledDefault, 'default.md')
+  const enDoc = parsePersonaMarkdown(bundledEn, 'default-en.md')
+  assert.equal(defaultDoc.id, 'default')
+  assert.equal(enDoc.id, 'default-en')
+
+  await apply(host.ctx)
+  assert.deepEqual(host.prompts(agent), [defaultDoc.body])
+
+  const [route] = host.routes
+  const list = await invokeJson(route.handler, { body: JSON.stringify({ action: 'list' }) })
+  assert.equal(list.status, 200)
+  assert.deepEqual(
+    list.payload.result.map(item => [item.id, item.origin]),
+    [['default', 'bundled'], ['default-en', 'bundled']],
+  )
+
+  assert.deepEqual(host.runCommand(agent, 'select default-en'), { kind: 'success' })
+  assert.deepEqual(host.prompts(agent), [enDoc.body])
+})
